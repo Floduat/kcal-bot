@@ -1,0 +1,113 @@
+# kcal-bot
+
+A self-hosted Telegram bot that counts calories from whatever you send it (a photo of your plate, a text, a voice message, a video or a round video note) and writes the result to Android Health Connect, so it shows up in Samsung Health, Google Fit and other apps that read nutrition from there.
+
+Calorie apps make you search a database and weigh things. Here you just send the bot a photo of what you're eating, and Claude works out the dishes, the portion sizes, the calories and the macros.
+
+The bot's interface is in Russian.
+
+## How it works
+
+```
+Telegram ──► bot (this server) ──► Claude ──► meal saved ──► Android bridge app ──► Health Connect ──► Samsung Health
+```
+
+There are two ways to do the counting, chosen per user with `/mode` or in the Web App:
+
+| Mode | How | Cost |
+|---|---|---|
+| **API** | The bot calls the Claude API itself and replies with the result within seconds. | Pay-as-you-go API usage, about 1–3 cents per meal. Needs `ANTHROPIC_API_KEY`. |
+| **MCP** | The bot queues your food. You connect the bot to Claude as a custom connector and say "count the food from the bot"; Claude fetches the photos over MCP, counts and saves the result back. | Uses your Claude subscription, no API key. Not automatic. |
+
+Health Connect is an on-device Android API, so a server cannot write to it directly. The small Android app in [`android/`](android) pulls new and changed meals from the server every 15 minutes (or when you tap Sync) and writes them as nutrition records. Edits and deletions in the bot are synced too.
+
+### Features
+
+- Photos, albums, text, voice messages, videos and video notes. Voice is transcribed locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper); for video, a few frames and the audio track are used.
+- Reply to a result to correct it ("it was 300 g, not 200").
+- "I had this for lunch" or "yesterday evening" sets the right time.
+- `/today` shows today's meals and totals.
+- A Telegram Web App (the "Дневник" menu button) with a daily view, a 14-day history, a daily goal and meal editing.
+- An MCP server per user with these tools: `list_pending`, `get_pending`, `save_meal`, `dismiss_pending`, `get_diary` and `delete_meal`. In API mode too, you can ask Claude about your diary ("how much protein did I eat this week?").
+
+## Setup
+
+### 1. Server
+
+You need Docker and a public HTTPS address for the server (a Cloudflare Tunnel or any reverse proxy works).
+
+```bash
+git clone https://github.com/Floduat/kcal-bot && cd kcal-bot
+cp .env.example .env    # fill in BOT_TOKEN, ALLOWED_USERS, PUBLIC_URL, optionally ANTHROPIC_API_KEY
+docker compose up -d --build
+```
+
+Point your public address at `127.0.0.1:8080`. The Whisper model (~500 MB for `small`) is downloaded to `./data/whisper` on the first voice message.
+
+| Variable | |
+|---|---|
+| `BOT_TOKEN` | From [@BotFather](https://t.me/BotFather). |
+| `ALLOWED_USERS` | Telegram user ids that may use the bot, comma separated. |
+| `PUBLIC_URL` | `https://…` address of the server. Needed for the Web App, MCP links and the phone app. |
+| `ANTHROPIC_API_KEY` | Optional. Without it, only MCP mode is available. |
+| `CLAUDE_MODEL` | Default `claude-opus-5-5`. |
+| `CLAUDE_EFFORT` | `low` / `medium` / `high`. Default `medium`. |
+| `WHISPER_MODEL` | `tiny` / `base` / `small` / `medium`. Default `small`. |
+| `TZ` | Timezone for "today". Default `Europe/Warsaw`. |
+
+Data lives in `./data` (SQLite and queued media).
+
+### 2. Phone
+
+1. Install the APK from [Releases](../../releases) (it's built by GitHub Actions from `android/`).
+2. In the bot, send `/phone` to get the server address and your personal token, and paste them into the app.
+3. Tap "Дать доступ к Health Connect" and allow nutrition.
+4. In Samsung Health: Settings → Health Connect, and allow Samsung Health to read nutrition.
+
+The app needs Android 9+ with Health Connect (built into Android 14+, otherwise install it from Google Play).
+
+### 3. Claude (MCP mode)
+
+Send `/mcp` to the bot. It replies with your personal connector URL, `PUBLIC_URL/u/<token>/mcp`. In Claude, go to Settings → Connectors → Add custom connector and paste it. Then say "посчитай еду из бота" (count the food from the bot) in any chat. The URL is the only credential, so keep it private. `/mcp_reset` issues a new one.
+
+## Building the Android app yourself
+
+GitHub Actions builds `android/` on every push to `main` and publishes the APK as a release. To keep a stable signature, so that updates install over the previous version, add these repository secrets:
+
+| Secret | |
+|---|---|
+| `KEYSTORE_B64` | `base64 -w0 release.jks` |
+| `KEYSTORE_PASSWORD` | Store and key password. |
+| `KEY_ALIAS` | Key alias. |
+
+```bash
+keytool -genkeypair -v -keystore release.jks -alias kcal -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Without them, every build is signed with a throwaway key.
+
+Locally: open `android/` in Android Studio, or run `gradle assembleRelease`.
+
+## Project layout
+
+```
+server/app/
+  main.py        FastAPI app: starts the bot, sync API, MCP and the Web App
+  bot.py         Telegram handlers (aiogram)
+  analyzer.py    Claude call and structured output
+  media.py       Whisper transcription, video frames (ffmpeg)
+  mcp_server.py  MCP tools
+  webapp.py      Web App API (Telegram initData auth)
+  static/        Web App page
+  db.py          SQLite
+android/         Health Connect bridge (Kotlin)
+```
+
+## Caveats
+
+- Calorie counts from photos are estimates. Hidden oil and sauces are the usual source of error, so mention them in the caption when it matters.
+- Whether Samsung Health shows nutrition from Health Connect depends on its version and region.
+
+## License
+
+[MIT](LICENSE)

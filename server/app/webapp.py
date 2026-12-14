@@ -1,0 +1,128 @@
+"""Telegram Web App: a small diary/admin page inside the bot."""
+import hashlib
+import hmac
+import json
+import time
+from datetime import datetime, timedelta
+from urllib.parse import parse_qsl
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel
+
+from . import config, db
+
+router = APIRouter(prefix="/webapp")
+
+MAX_AGE = 7 * 24 * 3600
+
+
+def tg_user(x_init_data: str = Header(default="")) -> int:
+    """Validate Telegram WebApp initData and return the user id."""
+    pairs = dict(parse_qsl(x_init_data, keep_blank_values=True))
+    their_hash = pairs.pop("hash", "")
+    check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", config.BOT_TOKEN.encode(), hashlib.sha256).digest()
+    ours = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not their_hash or not hmac.compare_digest(ours, their_hash):
+        raise HTTPException(401, "bad initData")
+    if time.time() - int(pairs.get("auth_date", "0")) > MAX_AGE:
+        raise HTTPException(401, "initData expired")
+    uid = int(json.loads(pairs.get("user", "{}")).get("id", 0))
+    if uid not in config.ALLOWED_USERS:
+        raise HTTPException(403, "not allowed")
+    db.user(uid)
+    return uid
+
+
+def _meal(r) -> dict:
+    return {
+        "id": r["id"], "eaten_at": r["eaten_at"], "title": r["title"],
+        "meal_type": r["meal_type"], "kcal": r["kcal"], "protein": r["protein"],
+        "fat": r["fat"], "carbs": r["carbs"], "items": json.loads(r["items"]),
+    }
+
+
+@router.get("/me")
+def me(uid: int = Depends(tg_user)) -> dict:
+    u = db.user(uid)
+    return {
+        "mode": u["mode"],
+        "goal_kcal": u["goal_kcal"],
+        "has_api_key": config.HAS_API_KEY,
+        "mcp_url": f"{config.PUBLIC_URL}/u/{u['mcp_token']}/mcp" if config.PUBLIC_URL else "",
+        "pending": len(db.pending_for(uid)),
+        "server_url": config.PUBLIC_URL,
+        "sync_token": u["sync_token"],
+    }
+
+
+@router.get("/day")
+def day(date: str = "", uid: int = Depends(tg_user)) -> dict:
+    tz = config.TZ
+    d = datetime.fromisoformat(date).replace(tzinfo=tz) if date else db.now()
+    start = d.replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = db.meals_between(uid, start, start + timedelta(days=1))
+    return {"date": start.date().isoformat(), "meals": [_meal(r) for r in rows]}
+
+
+@router.get("/stats")
+def stats(days: int = 14, uid: int = Depends(tg_user)) -> dict:
+    days = max(1, min(days, 90))
+    end = db.now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    start = end - timedelta(days=days)
+    totals = {(start + timedelta(days=i)).date().isoformat(): 0.0 for i in range(days)}
+    for r in db.meals_between(uid, start, end):
+        totals[r["eaten_at"][:10]] = totals.get(r["eaten_at"][:10], 0) + r["kcal"]
+    return {"days": [{"date": k, "kcal": round(v)} for k, v in totals.items()]}
+
+
+class MealEdit(BaseModel):
+    title: str | None = None
+    meal_type: str | None = None
+    kcal: float | None = None
+    protein: float | None = None
+    fat: float | None = None
+    carbs: float | None = None
+    eaten_at: str | None = None  # ISO with offset
+
+
+def _own(meal_id: int, uid: int):
+    r = db.get_meal(meal_id)
+    if not r or r["deleted"] or r["user_id"] != uid:
+        raise HTTPException(404, "not found")
+    return r
+
+
+@router.patch("/meal/{meal_id}")
+def edit_meal(meal_id: int, body: MealEdit, uid: int = Depends(tg_user)) -> dict:
+    _own(meal_id, uid)
+    fields = body.model_dump()
+    if fields.get("eaten_at"):
+        fields["eaten_at"] = datetime.fromisoformat(fields["eaten_at"]).astimezone(config.TZ).isoformat()
+    db.edit_meal_fields(meal_id, **fields)
+    return _meal(db.get_meal(meal_id))
+
+
+@router.delete("/meal/{meal_id}")
+def remove_meal(meal_id: int, uid: int = Depends(tg_user)) -> dict:
+    _own(meal_id, uid)
+    db.delete_meal(meal_id)
+    return {"ok": True}
+
+
+class Settings(BaseModel):
+    mode: str | None = None
+    goal_kcal: int | None = None
+
+
+@router.post("/settings")
+def settings(body: Settings, uid: int = Depends(tg_user)) -> dict:
+    if body.mode is not None:
+        if body.mode not in ("api", "mcp"):
+            raise HTTPException(400, "bad mode")
+        if body.mode == "api" and not config.HAS_API_KEY:
+            raise HTTPException(400, "no API key on server")
+        db.set_user(uid, mode=body.mode)
+    if body.goal_kcal is not None:
+        db.set_user(uid, goal_kcal=max(0, min(body.goal_kcal, 10000)))
+    return me(uid)

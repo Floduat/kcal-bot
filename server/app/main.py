@@ -1,0 +1,97 @@
+"""One process: Telegram bot (long polling), sync API for the Android bridge,
+MCP server for Claude and the Telegram Web App."""
+import asyncio
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+
+import uvicorn
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.staticfiles import StaticFiles
+from starlette.routing import Mount
+
+from . import bot as tg
+from . import config, db, mcp_server, webapp
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("main")
+
+mcp = mcp_server.build()
+mcp_app = mcp_server.asgi_app(mcp)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.conn()
+    bot, dp = tg.build()
+    try:
+        await tg.setup_menu(bot)
+    except Exception:
+        log.exception("could not set bot menu")
+    polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+    async with mcp.session_manager.run():
+        try:
+            yield
+        finally:
+            await dp.stop_polling()
+            polling.cancel()
+            await bot.session.close()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(webapp.router)
+
+
+def sync_user(authorization: str = Header(default="")) -> int:
+    token = authorization.removeprefix("Bearer ").strip()
+    u = db.user_by_token(token, "sync") if token else None
+    if u is None:
+        raise HTTPException(401, "bad token")
+    return u["user_id"]
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"ok": True}
+
+
+@app.get("/api/changes")
+def changes(since: int = 0, uid: int = Depends(sync_user)) -> dict:
+    """Meals changed after `since`. The phone upserts each into Health Connect
+    using clientRecordId=kcal-<id> / clientRecordVersion=version, or deletes it
+    when deleted=true, then stores `cursor` for the next call."""
+    rows = db.changes_since(uid, since)
+    out = [
+        {
+            "id": r["id"],
+            "client_record_id": f"kcal-{r['id']}",
+            "version": r["version"],
+            "deleted": bool(r["deleted"]),
+            "eaten_at": r["eaten_at"],
+            "title": r["title"],
+            "meal_type": r["meal_type"],
+            "kcal": r["kcal"],
+            "protein": r["protein"],
+            "fat": r["fat"],
+            "carbs": r["carbs"],
+            "items": json.loads(r["items"]),
+        }
+        for r in rows
+    ]
+    cursor = rows[-1]["seq"] if rows else since
+    return {"cursor": cursor, "meals": out, "more": len(rows) == 500}
+
+
+app.mount("/app", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static"),
+                              html=True), name="app")
+app.router.routes.append(Mount("/u/{token}", app=mcp_app))
+
+
+def run() -> None:
+    uvicorn.run(app, host="0.0.0.0", port=config.PORT, log_level="info", proxy_headers=True,
+                forwarded_allow_ips="*")
+
+
+if __name__ == "__main__":
+    run()

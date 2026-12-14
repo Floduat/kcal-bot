@@ -1,0 +1,286 @@
+import asyncio
+import html
+import json
+import logging
+import os
+import tempfile
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonWebApp,
+    Message,
+    WebAppInfo,
+)
+
+from . import analyzer, config, db, media, service
+from .service import fmt
+
+log = logging.getLogger("bot")
+router = Router()
+router.message.filter(F.from_user.id.in_(config.ALLOWED_USERS))
+router.callback_query.filter(F.from_user.id.in_(config.ALLOWED_USERS))
+
+# Albums arrive as separate messages sharing media_group_id: collect them briefly.
+_albums: dict[str, list[Message]] = {}
+
+IMAGE_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
+
+
+async def _download(bot: Bot, file_id: str, suffix: str) -> str:
+    fd, path = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    await bot.download(file_id, destination=path)
+    return path
+
+
+async def _read(bot: Bot, file_id: str, suffix: str) -> bytes:
+    path = await _download(bot, file_id, suffix)
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        os.remove(path)
+
+
+async def collect(bot: Bot, messages: list[Message]):
+    """Turn Telegram messages into (images, text, source description).
+
+    images: list of (bytes, media_type). Voice and video audio are transcribed.
+    """
+    images: list[tuple[bytes, str]] = []
+    texts: list[str] = []
+    kinds: list[str] = []
+    for m in messages:
+        if m.photo:
+            images.append((await _read(bot, m.photo[-1].file_id, ".jpg"), "image/jpeg"))
+            kinds.append("фото")
+        elif m.document and (m.document.mime_type or "") in IMAGE_TYPES:
+            images.append((await _read(bot, m.document.file_id, ".img"), m.document.mime_type))
+            kinds.append("фото")
+        elif m.voice or m.audio:
+            path = await _download(bot, (m.voice or m.audio).file_id, ".ogg")
+            try:
+                said = await media.transcribe(path)
+            finally:
+                os.remove(path)
+            texts.append(f"Голосовое (расшифровка): {said}")
+            kinds.append("голосовое")
+        elif m.video or m.video_note or m.animation:
+            path = await _download(bot, (m.video or m.video_note or m.animation).file_id, ".mp4")
+            try:
+                frames, said = await media.video(path)
+            finally:
+                os.remove(path)
+            images += [(fr, "image/jpeg") for fr in frames]
+            if said:
+                texts.append(f"Звук из видео (расшифровка): {said}")
+            kinds.append("видео")
+        else:
+            kinds.append("текст")
+        caption = m.text or m.caption
+        if caption:
+            texts.append(f"Пользователь пишет: {caption}")
+    text = "\n".join(texts)
+    source = ", ".join(dict.fromkeys(kinds)) + (": " + text.replace("\n", " | ") if text else "")
+    return images, text, source[:2000]
+
+
+async def handle(bot: Bot, messages: list[Message]) -> None:
+    first = messages[0]
+    user_id = first.from_user.id
+    u = db.user(user_id)
+    reply_to = first.reply_to_message
+    prev = None
+    if reply_to and reply_to.from_user and reply_to.from_user.id == bot.id:
+        prev = db.meal_by_bot_msg(first.chat.id, reply_to.message_id)
+
+    await bot.send_chat_action(first.chat.id, "typing")
+    status = await first.reply("Секунду…")
+    try:
+        images, text, source = await collect(bot, messages)
+    except Exception:
+        log.exception("collect failed")
+        await status.edit_text("Не смог прочитать файл, попробуй ещё раз.")
+        return
+    if not images and not text:
+        await status.edit_text("Не понял, что это. Кинь фото, текст, голосовое или видео.")
+        return
+
+    if u["mode"] == "mcp" or not config.HAS_API_KEY:
+        pid = db.add_pending(user_id, first.chat.id, text, images, prev["id"] if prev else None)
+        db.set_pending_msg(pid, status.message_id)
+        n = len(db.pending_for(user_id))
+        await status.edit_text(
+            f"🕐 Записал, жду подсчёта в Claude (в очереди: {n}).\n"
+            "<i>Скажи Claude «посчитай еду из бота».</i>"
+        )
+        return
+
+    await status.edit_text("Считаю…")
+    parts = [analyzer.image_part(data, mt) for data, mt in images]
+    if text:
+        parts.append({"type": "text", "text": text})
+    previous = None
+    if prev:
+        previous = json.dumps(
+            {"title": prev["title"], "meal_type": prev["meal_type"],
+             "items": json.loads(prev["items"])},
+            ensure_ascii=False,
+        )
+    try:
+        meal = await analyzer.estimate(parts, db.now(), previous)
+    except analyzer.NotFood as e:
+        await status.edit_text("Не вижу тут еды." + (f" {html.escape(str(e))}" if str(e) else ""))
+        return
+    except Exception:
+        log.exception("analysis failed")
+        await status.edit_text("Что-то сломалось при подсчёте, попробуй ещё раз.")
+        return
+
+    await service.save_meal(
+        user_id, first.chat.id, meal, source,
+        meal_id=prev["id"] if prev else None, status_msg_id=status.message_id,
+    )
+
+
+@router.message(CommandStart())
+async def start(m: Message) -> None:
+    db.user(m.from_user.id)
+    await m.answer(
+        "Кидай что съел: фото, текст, голосовое, видео или кружок. Посчитаю калории и БЖУ, "
+        "а приложение-мост отправит их в Health Connect.\n\n"
+        "Ответь на мой расчёт, чтобы поправить (\"там 300 г, а не 200\").\n\n"
+        "/today — что съедено сегодня\n"
+        "/mode — кто считает: бот через API или Claude через MCP\n"
+        "/mcp — ссылка для подключения к Claude\n"
+        "/phone — настройки для приложения на телефоне"
+    )
+
+
+@router.message(Command("today"))
+async def today(m: Message) -> None:
+    rows = db.meals_between(m.from_user.id, *service.day_bounds())
+    if not rows:
+        await m.answer("Сегодня пока ничего.")
+        return
+    lines = [f"{r['eaten_at'][11:16]} {html.escape(r['title'])} — {fmt(r['kcal'])} ккал"
+             for r in rows]
+    tot = {k: sum(r[k] for r in rows) for k in ("protein", "fat", "carbs")}
+    lines += ["", service.total_line(m.from_user.id),
+              f"Б {fmt(tot['protein'])} · Ж {fmt(tot['fat'])} · У {fmt(tot['carbs'])}"]
+    await m.answer("\n".join(lines))
+
+
+def _mode_kb(mode: str) -> InlineKeyboardMarkup:
+    def b(code: str, label: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=("✅ " if code == mode else "") + label,
+                                    callback_data=f"mode:{code}")
+    return InlineKeyboardMarkup(inline_keyboard=[[b("api", "Бот сам (API)"), b("mcp", "Claude по MCP")]])
+
+
+@router.message(Command("mode"))
+async def mode(m: Message) -> None:
+    u = db.user(m.from_user.id)
+    note = "" if config.HAS_API_KEY else "\n\nНа сервере не задан ANTHROPIC_API_KEY, работает только MCP."
+    await m.answer("Кто считает калории?" + note, reply_markup=_mode_kb(u["mode"]))
+
+
+@router.callback_query(F.data.startswith("mode:"))
+async def set_mode(cb: CallbackQuery) -> None:
+    new = cb.data.split(":", 1)[1]
+    if new == "api" and not config.HAS_API_KEY:
+        await cb.answer("На сервере нет API-ключа", show_alert=True)
+        return
+    db.set_user(cb.from_user.id, mode=new)
+    await cb.message.edit_reply_markup(reply_markup=_mode_kb(new))
+    await cb.answer("Готово")
+
+
+@router.message(Command("mcp"))
+async def mcp_link(m: Message) -> None:
+    u = db.user(m.from_user.id)
+    if not config.PUBLIC_URL:
+        await m.answer("На сервере не задан PUBLIC_URL.")
+        return
+    url = f"{config.PUBLIC_URL}/u/{u['mcp_token']}/mcp"
+    await m.answer(
+        "Добавь в Claude свой коннектор (Settings → Connectors → Add custom connector) "
+        f"с этим адресом:\n\n<code>{url}</code>\n\n"
+        "Ссылка секретная: кто её знает, тот видит твой дневник. /mcp_reset — выдать новую."
+    )
+
+
+@router.message(Command("mcp_reset"))
+async def mcp_reset(m: Message) -> None:
+    import secrets
+
+    db.user(m.from_user.id)
+    db.set_user(m.from_user.id, mcp_token=secrets.token_urlsafe(24))
+    await mcp_link(m)
+
+
+@router.message(Command("phone"))
+async def phone(m: Message) -> None:
+    u = db.user(m.from_user.id)
+    await m.answer(
+        "Настройки для приложения kcal bridge на телефоне:\n\n"
+        f"Сервер: <code>{config.PUBLIC_URL or '(PUBLIC_URL не задан)'}</code>\n"
+        f"Токен: <code>{u['sync_token']}</code>"
+    )
+
+
+@router.callback_query(F.data.startswith("del:"))
+async def delete(cb: CallbackQuery) -> None:
+    meal_id = int(cb.data.split(":", 1)[1])
+    row = db.get_meal(meal_id)
+    if not row or row["deleted"] or row["user_id"] != cb.from_user.id:
+        await cb.answer("Уже удалено")
+        return
+    db.delete_meal(meal_id)
+    await cb.message.edit_text(f"🗑 <s>{html.escape(row['title'])}, {fmt(row['kcal'])} ккал</s>")
+    await cb.answer("Удалил")
+
+
+@router.message(F.media_group_id)
+async def album(m: Message, bot: Bot) -> None:
+    gid = m.media_group_id
+    if gid in _albums:
+        _albums[gid].append(m)
+        return
+    _albums[gid] = [m]
+    await asyncio.sleep(1.5)
+    msgs = sorted(_albums.pop(gid), key=lambda x: x.message_id)
+    await handle(bot, msgs)
+
+
+@router.message()
+async def anything(m: Message, bot: Bot) -> None:
+    await handle(bot, [m])
+
+
+def build() -> tuple[Bot, Dispatcher]:
+    from aiogram.client.default import DefaultBotProperties
+
+    bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
+    service.BOT = bot
+    dp = Dispatcher()
+    dp.include_router(router)
+    return bot, dp
+
+
+async def setup_menu(bot: Bot) -> None:
+    from aiogram.types import BotCommand
+
+    await bot.set_my_commands([
+        BotCommand(command="today", description="Что съедено сегодня"),
+        BotCommand(command="mode", description="Кто считает: API или MCP"),
+        BotCommand(command="mcp", description="Ссылка для Claude"),
+        BotCommand(command="phone", description="Настройки приложения на телефоне"),
+    ])
+    if config.PUBLIC_URL:
+        await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+            text="Дневник", web_app=WebAppInfo(url=f"{config.PUBLIC_URL}/app/")))

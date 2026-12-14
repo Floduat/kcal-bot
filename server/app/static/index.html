@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Дневник</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #fff);
+    --bg2: var(--tg-theme-secondary-bg-color, #f2f2f5);
+    --text: var(--tg-theme-text-color, #111);
+    --hint: var(--tg-theme-hint-color, #8a8a8e);
+    --accent: var(--tg-theme-button-color, #2f7cf6);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+    --danger: var(--tg-theme-destructive-text-color, #e5483d);
+    --sep: color-mix(in srgb, var(--hint) 25%, transparent);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; font: 15px/1.35 -apple-system, system-ui, Roboto, sans-serif;
+         background: var(--bg2); color: var(--text); padding-bottom: 32px; }
+  .tabs { display: flex; gap: 4px; padding: 10px 12px 0; position: sticky; top: 0;
+          background: var(--bg2); z-index: 2; }
+  .tabs button { flex: 1; border: 0; padding: 8px; border-radius: 10px; background: transparent;
+                 color: var(--hint); font: inherit; font-weight: 600; }
+  .tabs button.on { background: var(--bg); color: var(--text); }
+  .card { background: var(--bg); margin: 12px; border-radius: 14px; padding: 14px 16px; }
+  .daynav { display: flex; align-items: center; justify-content: space-between; }
+  .daynav button { border: 0; background: none; color: var(--accent); font-size: 22px; padding: 0 8px; }
+  .daynav b { font-size: 17px; }
+  .big { font-size: 34px; font-weight: 700; letter-spacing: -0.5px; margin-top: 10px; }
+  .big small { font-size: 15px; color: var(--hint); font-weight: 500; }
+  .bar { height: 8px; border-radius: 4px; background: var(--bg2); margin: 10px 0 12px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+  .bar i.over { background: var(--danger); }
+  .macros { display: flex; gap: 8px; }
+  .macros div { flex: 1; background: var(--bg2); border-radius: 10px; padding: 8px 10px; }
+  .macros span { display: block; color: var(--hint); font-size: 12px; }
+  .macros b { font-size: 17px; }
+  .meal { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0;
+          border-bottom: 1px solid var(--sep); }
+  .meal:last-child { border-bottom: 0; }
+  .meal .t { color: var(--hint); font-size: 13px; }
+  .meal .k { font-weight: 600; white-space: nowrap; }
+  .empty { color: var(--hint); text-align: center; padding: 18px 0; }
+  .chart { display: flex; align-items: flex-end; gap: 4px; height: 140px; margin-top: 8px; }
+  .chart div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+  .chart i { width: 100%; background: var(--accent); border-radius: 4px 4px 2px 2px; min-height: 2px; }
+  .chart i.over { background: var(--danger); }
+  .chart span { font-size: 10px; color: var(--hint); margin-top: 4px; }
+  .goal-line { position: relative; }
+  label { display: block; color: var(--hint); font-size: 13px; margin: 12px 0 4px; }
+  input, select { width: 100%; font: inherit; color: var(--text); background: var(--bg2);
+                  border: 0; border-radius: 10px; padding: 10px 12px; }
+  .row { display: flex; gap: 8px; } .row > * { flex: 1; }
+  .seg { display: flex; background: var(--bg2); border-radius: 10px; padding: 3px; }
+  .seg button { flex: 1; border: 0; background: none; padding: 8px; border-radius: 8px; font: inherit; color: var(--text); }
+  .seg button.on { background: var(--bg); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .seg button:disabled { opacity: .4; }
+  .copy { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all;
+          background: var(--bg2); border-radius: 10px; padding: 10px 12px; }
+  .note { color: var(--hint); font-size: 13px; margin-top: 6px; }
+  .btn { width: 100%; border: 0; border-radius: 10px; padding: 12px; font: inherit; font-weight: 600;
+         background: var(--accent); color: var(--accent-text); margin-top: 14px; }
+  .btn.ghost { background: none; color: var(--danger); }
+  .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; z-index: 10; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-radius: 16px 16px 0 0;
+           padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 90vh; overflow: auto; }
+  .items { font-size: 13px; color: var(--hint); margin-top: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="tabs">
+  <button data-tab="day" class="on">День</button>
+  <button data-tab="week">История</button>
+  <button data-tab="settings">Настройки</button>
+</div>
+
+<section id="day">
+  <div class="card">
+    <div class="daynav"><button id="prev">‹</button><b id="date"></b><button id="next">›</button></div>
+    <div class="big" id="total"></div>
+    <div class="bar" id="goalbar" hidden><i></i></div>
+    <div class="macros">
+      <div><span>Белки</span><b id="p"></b></div>
+      <div><span>Жиры</span><b id="f"></b></div>
+      <div><span>Углеводы</span><b id="c"></b></div>
+    </div>
+  </div>
+  <div class="card" id="meals"></div>
+</section>
+
+<section id="week" hidden>
+  <div class="card">
+    <b>Последние 14 дней</b>
+    <div class="chart" id="chart"></div>
+    <div class="note" id="avg"></div>
+  </div>
+</section>
+
+<section id="settings" hidden>
+  <div class="card">
+    <b>Кто считает калории</b>
+    <div class="seg" style="margin-top:10px">
+      <button data-mode="api">Бот сам (API)</button>
+      <button data-mode="mcp">Claude по MCP</button>
+    </div>
+    <div class="note" id="modenote"></div>
+    <div id="pending" class="note"></div>
+  </div>
+  <div class="card">
+    <b>Цель на день</b>
+    <label>ккал (0 — без цели)</label>
+    <input id="goal" type="number" inputmode="numeric" min="0" max="10000">
+    <button class="btn" id="savegoal">Сохранить</button>
+  </div>
+  <div class="card">
+    <b>Коннектор для Claude</b>
+    <div class="note">Claude → Settings → Connectors → Add custom connector. Ссылка секретная.</div>
+    <div class="copy" id="mcpurl" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <b>Приложение на телефоне</b>
+    <label>Сервер</label><div class="copy" id="srv"></div>
+    <label>Токен</label><div class="copy" id="tok"></div>
+  </div>
+</section>
+
+<div class="sheet-bg" id="sheetbg">
+  <div class="sheet">
+    <b id="e-head">Приём пищи</b>
+    <label>Название</label><input id="e-title">
+    <div class="row">
+      <div><label>Время</label><input id="e-time" type="time"></div>
+      <div><label>Тип</label>
+        <select id="e-type">
+          <option value="breakfast">Завтрак</option><option value="lunch">Обед</option>
+          <option value="dinner">Ужин</option><option value="snack">Перекус</option>
+          <option value="unknown">Другое</option>
+        </select></div>
+    </div>
+    <div class="row">
+      <div><label>ккал</label><input id="e-kcal" type="number" inputmode="decimal"></div>
+      <div><label>Б</label><input id="e-p" type="number" inputmode="decimal"></div>
+      <div><label>Ж</label><input id="e-f" type="number" inputmode="decimal"></div>
+      <div><label>У</label><input id="e-c" type="number" inputmode="decimal"></div>
+    </div>
+    <div class="items" id="e-items"></div>
+    <button class="btn" id="e-save">Сохранить</button>
+    <button class="btn ghost" id="e-del">Удалить</button>
+  </div>
+</div>
+
+<script>
+const tg = window.Telegram.WebApp;
+tg.ready(); tg.expand();
+const $ = (id) => document.getElementById(id);
+const r0 = (v) => Math.round(v);
+let me = null, cur = new Date(), meals = [], editing = null;
+
+async function api(path, opts = {}) {
+  const res = await fetch('/webapp' + path, {
+    ...opts,
+    headers: { 'X-Init-Data': tg.initData, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+  if (!res.ok) { const t = await res.text(); tg.showAlert('Ошибка: ' + t); throw new Error(t); }
+  return res.json();
+}
+
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const human = (d) => {
+  const t = iso(new Date()), y = iso(new Date(Date.now() - 864e5));
+  if (iso(d) === t) return 'Сегодня';
+  if (iso(d) === y) return 'Вчера';
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' });
+};
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function loadDay() {
+  $('date').textContent = human(cur);
+  $('next').style.visibility = iso(cur) >= iso(new Date()) ? 'hidden' : 'visible';
+  const data = await api('/day?date=' + iso(cur));
+  meals = data.meals;
+  const sum = (k) => meals.reduce((a, m) => a + m[k], 0);
+  const kcal = sum('kcal'), goal = me.goal_kcal;
+  $('total').innerHTML = goal ? `${r0(kcal)} <small>/ ${goal} ккал</small>` : `${r0(kcal)} <small>ккал</small>`;
+  $('goalbar').hidden = !goal;
+  if (goal) {
+    const i = $('goalbar').firstElementChild;
+    i.style.width = Math.min(100, kcal / goal * 100) + '%';
+    i.className = kcal > goal ? 'over' : '';
+  }
+  $('p').textContent = r0(sum('protein')) + ' г';
+  $('f').textContent = r0(sum('fat')) + ' г';
+  $('c').textContent = r0(sum('carbs')) + ' г';
+  $('meals').innerHTML = meals.length ? meals.map((m, i) => `
+    <div class="meal" data-i="${i}">
+      <div><div>${esc(m.title)}</div><div class="t">${m.eaten_at.slice(11, 16)} · Б ${r0(m.protein)} Ж ${r0(m.fat)} У ${r0(m.carbs)}</div></div>
+      <div class="k">${r0(m.kcal)} ккал</div>
+    </div>`).join('') : '<div class="empty">Ничего не записано</div>';
+}
+
+async function loadWeek() {
+  const { days } = await api('/stats?days=14');
+  const goal = me.goal_kcal;
+  const max = Math.max(goal || 0, ...days.map((d) => d.kcal), 1);
+  $('chart').innerHTML = days.map((d) => `
+    <div><i class="${goal && d.kcal > goal ? 'over' : ''}" style="height:${d.kcal / max * 100}%"></i>
+    <span>${Number(d.date.slice(8))}</span></div>`).join('');
+  const filled = days.filter((d) => d.kcal > 0);
+  $('avg').textContent = filled.length
+    ? `В среднем ${r0(filled.reduce((a, d) => a + d.kcal, 0) / filled.length)} ккал в день (дней с записями: ${filled.length})`
+    : 'Пока пусто';
+}
+
+function renderSettings() {
+  document.querySelectorAll('[data-mode]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.mode === me.mode);
+    b.disabled = b.dataset.mode === 'api' && !me.has_api_key;
+  });
+  $('modenote').textContent = me.mode === 'api'
+    ? 'Бот сам считает через Claude API, сразу после того как ты кинул еду.'
+    : 'Бот копит еду, а ты говоришь Claude «посчитай еду из бота» — он забирает её по MCP.';
+  if (!me.has_api_key) $('modenote').textContent += ' На сервере нет API-ключа, поэтому только MCP.';
+  $('pending').textContent = me.pending ? `Ждут подсчёта: ${me.pending}` : '';
+  $('goal').value = me.goal_kcal || '';
+  $('mcpurl').textContent = me.mcp_url || 'PUBLIC_URL не задан на сервере';
+  $('srv').textContent = me.server_url || '—';
+  $('tok').textContent = me.sync_token;
+}
+
+document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('section').forEach((s) => s.hidden = s.id !== b.dataset.tab);
+  if (b.dataset.tab === 'week') loadWeek();
+  if (b.dataset.tab === 'day') loadDay();
+  tg.HapticFeedback.selectionChanged();
+});
+$('prev').onclick = () => { cur = new Date(cur.getTime() - 864e5); loadDay(); };
+$('next').onclick = () => { cur = new Date(cur.getTime() + 864e5); loadDay(); };
+
+document.querySelectorAll('[data-mode]').forEach((b) => b.onclick = async () => {
+  me = await api('/settings', { method: 'POST', body: JSON.stringify({ mode: b.dataset.mode }) });
+  renderSettings();
+});
+$('savegoal').onclick = async () => {
+  me = await api('/settings', { method: 'POST', body: JSON.stringify({ goal_kcal: Number($('goal').value || 0) }) });
+  renderSettings(); tg.HapticFeedback.notificationOccurred('success');
+};
+document.querySelectorAll('.copy').forEach((el) => el.onclick = () => {
+  navigator.clipboard?.writeText(el.textContent).then(() => tg.HapticFeedback.notificationOccurred('success'));
+});
+
+$('meals').onclick = (e) => {
+  const row = e.target.closest('.meal'); if (!row) return;
+  editing = meals[row.dataset.i];
+  $('e-title').value = editing.title;
+  $('e-time').value = editing.eaten_at.slice(11, 16);
+  $('e-type').value = editing.meal_type;
+  $('e-kcal').value = r0(editing.kcal);
+  $('e-p').value = editing.protein; $('e-f').value = editing.fat; $('e-c').value = editing.carbs;
+  $('e-items').innerHTML = editing.items.map((i) => `${esc(i.name)}, ${r0(i.grams)} г — ${r0(i.kcal)} ккал`).join('<br>');
+  $('sheetbg').style.display = 'block';
+};
+$('sheetbg').onclick = (e) => { if (e.target.id === 'sheetbg') $('sheetbg').style.display = 'none'; };
+$('e-save').onclick = async () => {
+  const [hh, mm] = $('e-time').value.split(':');
+  const at = editing.eaten_at.slice(0, 11) + `${hh}:${mm}` + editing.eaten_at.slice(16);
+  await api('/meal/' + editing.id, { method: 'PATCH', body: JSON.stringify({
+    title: $('e-title').value, meal_type: $('e-type').value, eaten_at: at,
+    kcal: Number($('e-kcal').value), protein: Number($('e-p').value),
+    fat: Number($('e-f').value), carbs: Number($('e-c').value),
+  }) });
+  $('sheetbg').style.display = 'none'; loadDay();
+};
+$('e-del').onclick = () => tg.showConfirm('Удалить «' + editing.title + '»?', async (ok) => {
+  if (!ok) return;
+  await api('/meal/' + editing.id, { method: 'DELETE' });
+  $('sheetbg').style.display = 'none'; loadDay();
+});
+
+(async () => { me = await api('/me'); renderSettings(); loadDay(); })();
+</script>
+</body>
+</html>

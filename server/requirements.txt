@@ -1,0 +1,6 @@
+anthropic==2.21.0
+aiogram==3.34.0
+fastapi==0.168.1
+uvicorn==0.57.0
+pydantic>=2.10
+faster-whisper==1.2.1

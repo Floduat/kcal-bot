@@ -1,0 +1,188 @@
+"""MCP server: lets Claude pick up food from the bot, save the estimate and read the diary.
+
+Each user has their own URL: {PUBLIC_URL}/u/<mcp_token>/mcp
+"""
+import glob
+import html
+import json
+import os
+from datetime import datetime, timedelta
+
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.utilities.types import Image
+from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field
+
+from . import analyzer, db, service
+
+INSTRUCTIONS = """Дневник питания из Telegram-бота. Пользователь кидает боту еду (фото, текст, \
+голосовые, видео), а ты считаешь калории.
+
+Как считать еду из бота:
+1. list_pending — что ждёт подсчёта.
+2. get_pending(entry_id) — фото и текст по каждой записи.
+3. Определи продукты, оцени вес каждого в граммах, посчитай ккал и БЖУ. Учитывай масло, соусы, \
+сахар в напитках. Если пользователь назвал вес, он важнее твоей оценки.
+4. save_meal(entry_id=..., ...) — бот покажет результат пользователю, а запись уйдёт в Health Connect.
+Если в записи нет еды, вызови dismiss_pending.
+
+Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.
+Названия по-русски, коротко."""
+
+
+def _user(ctx: Context):
+    req = ctx.request_context.request
+    token = req.path_params.get("token") if req is not None else None
+    u = db.user_by_token(token) if token else None
+    if u is None:
+        raise ValueError("unknown MCP link")
+    return u
+
+
+def build() -> MCPServer:
+    mcp = MCPServer(name="kcal-bot", instructions=INSTRUCTIONS)
+
+    @mcp.tool()
+    def list_pending(ctx: Context) -> list[dict]:
+        """Записи из Telegram, которые ждут подсчёта калорий."""
+        u = _user(ctx)
+        out = []
+        for p in db.pending_for(u["user_id"]):
+            item = {
+                "entry_id": p["id"],
+                "received_at": p["received_at"],
+                "text": p["text"],
+                "images": p["n_images"],
+            }
+            if p["meal_id"]:
+                item["correction_of_meal_id"] = p["meal_id"]
+            out.append(item)
+        return out
+
+    @mcp.tool()
+    def get_pending(entry_id: int, ctx: Context) -> list:
+        """Фото и текст одной записи. Если это правка, там же предыдущая оценка."""
+        u = _user(ctx)
+        p = db.get_pending(entry_id)
+        if not p or p["user_id"] != u["user_id"]:
+            raise ValueError("нет такой записи")
+        info = {
+            "entry_id": p["id"],
+            "received_at": p["received_at"],
+            "now": db.now().isoformat(),
+            "text": p["text"] or "(без текста)",
+        }
+        if p["meal_id"]:
+            m = db.get_meal(p["meal_id"])
+            info["correction_of"] = {
+                "title": m["title"], "meal_type": m["meal_type"],
+                "items": json.loads(m["items"]),
+                "note": "Пользователь поправляет эту оценку. Пересчитай всё блюдо целиком.",
+            }
+        out: list = [json.dumps(info, ensure_ascii=False)]
+        for f in sorted(glob.glob(os.path.join(db.media_dir(p["id"]), "*"))):
+            out.append(Image(path=f))
+        return out
+
+    @mcp.tool()
+    async def save_meal(
+        ctx: Context,
+        title: str = Field(description="Короткое название приёма пищи"),
+        meal_type: str = Field(description="breakfast | lunch | dinner | snack | unknown"),
+        items: list[analyzer.Item] = Field(description="Продукты с весом, ккал и БЖУ"),
+        entry_id: int | None = Field(None, description="id из list_pending, если есть"),
+        eaten_minutes_ago: int = Field(0, description="Сколько минут назад ели, если не сейчас"),
+        comment: str = Field("", description="Короткое уточнение для пользователя или пусто"),
+    ) -> dict:
+        """Сохранить посчитанный приём пищи. Тоталы считаются из items."""
+        u = _user(ctx)
+        if meal_type not in service.MEAL_NAMES:
+            meal_type = "unknown"
+        est = analyzer.Estimate(
+            is_food=True, title=title, meal_type=meal_type, items=items,
+            eaten_minutes_ago=eaten_minutes_ago, comment=comment,
+        )
+        meal = analyzer.Meal.from_estimate(est)
+        chat_id, status_msg, meal_id, source = u["user_id"], None, None, "claude"
+        if entry_id is not None:
+            p = db.get_pending(entry_id)
+            if not p or p["user_id"] != u["user_id"]:
+                raise ValueError("нет такой записи")
+            chat_id, status_msg, meal_id = p["chat_id"], p["bot_msg_id"], p["meal_id"]
+            source = "mcp: " + (p["text"] or f"{p['n_images']} фото")
+            if not meal_id and p["received_at"]:
+                # count "minutes ago" from when the food was sent, not from now
+                sent = datetime.fromisoformat(p["received_at"])
+                meal.eaten_minutes_ago += int((db.now() - sent).total_seconds() // 60)
+        new_id = await service.save_meal(
+            u["user_id"], chat_id, meal, source, meal_id=meal_id, status_msg_id=status_msg,
+        )
+        if entry_id is not None:
+            db.drop_pending(entry_id)
+        return {"meal_id": new_id, "kcal": meal.kcal, "protein": meal.protein,
+                "fat": meal.fat, "carbs": meal.carbs, "day_total": service.day_total(u["user_id"])}
+
+    @mcp.tool()
+    async def dismiss_pending(entry_id: int, reason: str, ctx: Context) -> str:
+        """Убрать запись без еды. reason увидит пользователь."""
+        u = _user(ctx)
+        p = db.get_pending(entry_id)
+        if not p or p["user_id"] != u["user_id"]:
+            raise ValueError("нет такой записи")
+        if service.BOT and p["bot_msg_id"]:
+            try:
+                await service.BOT.edit_message_text(
+                    f"Не вижу тут еды. {html.escape(reason)}",
+                    chat_id=p["chat_id"], message_id=p["bot_msg_id"])
+            except Exception:
+                pass
+        db.drop_pending(entry_id)
+        return "ok"
+
+    @mcp.tool()
+    def get_diary(
+        ctx: Context,
+        date_from: str = Field(description="YYYY-MM-DD"),
+        date_to: str = Field(description="YYYY-MM-DD, включительно"),
+    ) -> dict:
+        """Дневник питания за период: приёмы пищи и итоги по дням."""
+        u = _user(ctx)
+        tz = db.now().tzinfo
+        start = datetime.fromisoformat(date_from).replace(tzinfo=tz)
+        end = datetime.fromisoformat(date_to).replace(tzinfo=tz) + timedelta(days=1)
+        rows = db.meals_between(u["user_id"], start, end)
+        days: dict[str, dict] = {}
+        for r in rows:
+            d = days.setdefault(r["eaten_at"][:10], {"kcal": 0, "protein": 0, "fat": 0,
+                                                     "carbs": 0, "meals": []})
+            for k in ("kcal", "protein", "fat", "carbs"):
+                d[k] = round(d[k] + r[k], 1)
+            d["meals"].append({
+                "meal_id": r["id"], "time": r["eaten_at"][11:16], "title": r["title"],
+                "meal_type": r["meal_type"], "kcal": r["kcal"], "protein": r["protein"],
+                "fat": r["fat"], "carbs": r["carbs"], "items": json.loads(r["items"]),
+            })
+        return {"goal_kcal": u["goal_kcal"], "days": days}
+
+    @mcp.tool()
+    def delete_meal(meal_id: int, ctx: Context) -> str:
+        """Удалить приём пищи (уйдёт и из Health Connect)."""
+        u = _user(ctx)
+        r = db.get_meal(meal_id)
+        if not r or r["user_id"] != u["user_id"]:
+            raise ValueError("нет такой записи")
+        db.delete_meal(meal_id)
+        return "ok"
+
+    return mcp
+
+
+def asgi_app(mcp: MCPServer):
+    # Host header is checked by Cloudflare/the reverse proxy; the secret is in the URL
+    return mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        host="0.0.0.0",
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )

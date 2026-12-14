@@ -1,0 +1,10 @@
+services:
+  kcal-bot:
+    build: ./server
+    container_name: kcal-bot
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
