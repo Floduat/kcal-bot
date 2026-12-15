@@ -10,6 +10,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.responses import JSONResponse
 from starlette.routing import Mount
 
 from . import bot as tg
@@ -130,7 +131,17 @@ def post_activity(body: ActivityIn, uid: int = Depends(sync_user)) -> dict:
 
 app.mount("/app", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static"),
                               html=True), name="app")
-app.router.routes.append(Mount("/u/{token}", app=mcp_app))
+async def mcp_guard(scope, receive, send):
+    """Reject unknown connector tokens before they reach the MCP server."""
+    if scope["type"] == "http":
+        token = scope.get("path_params", {}).get("token", "")
+        if not token or db.user_by_token(token, "mcp") is None:
+            await JSONResponse({"error": "unknown token"}, status_code=401)(scope, receive, send)
+            return
+    await mcp_app(scope, receive, send)
+
+
+app.router.routes.append(Mount("/u/{token}", app=mcp_guard))
 
 
 def run() -> None:
