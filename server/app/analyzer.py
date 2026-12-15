@@ -1,5 +1,6 @@
 """Calorie estimation with Claude."""
 import base64
+import json
 from datetime import datetime
 from typing import Literal
 
@@ -50,6 +51,12 @@ class Item(BaseModel):
     carbs: float
 
 
+class FridgeItem(BaseModel):
+    name: str
+    qty: float | None = Field(None, description="Количество, если известно")
+    unit: str = Field("", description="г, мл или шт; пусто, если количество неизвестно")
+
+
 class Estimate(BaseModel):
     is_food: bool
     title: str = Field(description="Короткое название приёма пищи целиком")
@@ -57,6 +64,10 @@ class Estimate(BaseModel):
     items: list[Item]
     eaten_minutes_ago: int
     comment: str
+    fridge_used: list[FridgeItem] = Field(
+        default_factory=list,
+        description="Что из списка холодильника пошло в эту еду (названия как в списке)",
+    )
 
 
 class Meal(BaseModel):
@@ -71,6 +82,7 @@ class Meal(BaseModel):
     carbs: float
     eaten_minutes_ago: int
     comment: str
+    fridge_used: list[FridgeItem] = []
 
     @classmethod
     def from_estimate(cls, e: Estimate) -> "Meal":
@@ -84,6 +96,7 @@ class Meal(BaseModel):
             carbs=round(sum(i.carbs for i in e.items), 1),
             eaten_minutes_ago=max(0, e.eaten_minutes_ago),
             comment=e.comment,
+            fridge_used=e.fridge_used,
         )
 
 
@@ -102,7 +115,24 @@ def image_part(jpeg: bytes, media_type: str = "image/jpeg") -> dict:
     }
 
 
-async def estimate(parts: list[dict], now: datetime, previous: str | None = None) -> Meal:
+async def _parse(system: str, content: list[dict], schema):
+    resp = await client().beta.messages.parse(
+        model=config.MODEL,
+        max_tokens=16000,
+        system=system,
+        output_config={"effort": config.EFFORT},
+        output_format=schema,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        messages=[{"role": "user", "content": content}],
+    )
+    if resp.stop_reason == "refusal" or resp.parsed_output is None:
+        raise RuntimeError(f"Claude не ответил (stop_reason={resp.stop_reason})")
+    return resp.parsed_output
+
+
+async def estimate(parts: list[dict], now: datetime, previous: str | None = None,
+                   fridge: list[dict] | None = None) -> Meal:
     """parts: image/text content blocks describing what was eaten.
 
     previous: JSON of an earlier estimate when the user sends a correction.
@@ -113,21 +143,77 @@ async def estimate(parts: list[dict], now: datetime, previous: str | None = None
             "\nЭто уточнение к уже посчитанному приёму пищи. Предыдущая оценка:\n"
             f"{previous}\nПересчитай с учётом уточнения пользователя (оно в конце)."
         )
+    if fridge and not previous:
+        header += (
+            "\nЧто сейчас лежит в холодильнике у пользователя (fridge_used заполняй, только если "
+            "еда явно приготовлена из этого; иначе пустой список):\n"
+            + json.dumps(fridge, ensure_ascii=False)
+        )
     content = [{"type": "text", "text": header}, *parts]
-
-    resp = await client().beta.messages.parse(
-        model=config.MODEL,
-        max_tokens=16000,
-        system=SYSTEM,
-        output_config={"effort": config.EFFORT},
-        output_format=Estimate,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        messages=[{"role": "user", "content": content}],
-    )
-    if resp.stop_reason == "refusal" or resp.parsed_output is None:
-        raise RuntimeError(f"Claude не ответил (stop_reason={resp.stop_reason})")
-    est = resp.parsed_output
+    est = await _parse(SYSTEM, content, Estimate)
     if not est.is_food or not est.items:
         raise NotFood(est.comment)
     return Meal.from_estimate(est)
+
+
+# --- fridge photo -------------------------------------------------------------
+
+class FridgeList(BaseModel):
+    items: list[FridgeItem]
+
+
+FRIDGE_SYSTEM = """Пользователь показывает, что у него есть из еды: фото холодильника, полки, \
+покупок или чека, либо пишет списком. Перечисли продукты коротко по-русски ("яйца", "куриное \
+филе", "рис"). Количество ставь, только если его видно или оно названо; единицы: г, мл или шт. \
+Не выдумывай то, чего не видно. Приправы, соусы и напитки без калорий не включай."""
+
+
+async def read_fridge(parts: list[dict]) -> list[FridgeItem]:
+    return (await _parse(FRIDGE_SYSTEM, parts, FridgeList)).items
+
+
+# --- what to eat --------------------------------------------------------------
+
+class Idea(BaseModel):
+    title: str
+    why: str = Field(description="Одна короткая фраза, чем это хорошо сейчас")
+    kcal: float
+    protein: float
+    fat: float
+    carbs: float
+    uses_from_fridge: list[str]
+
+
+class Ideas(BaseModel):
+    ideas: list[Idea]
+
+
+SUGGEST_SYSTEM = """Ты помогаешь решить, что съесть, чтобы попасть в дневную норму КБЖУ. \
+Дай 2-3 конкретных варианта с порциями в граммах прямо в названии ("Омлет из 3 яиц с сыром 30 г"). \
+Если передан холодильник, в первую очередь собирай из него; можно добавить 1-2 простых продукта, \
+которых нет. Готовка не дольше 20 минут, если пользователь не просит иначе. Учитывай время суток \
+и что уже съедено сегодня. Если норма уже закрыта, предложи что-то лёгкое или честно скажи, что \
+лучше не есть. Пиши по-русски, без воды."""
+
+
+async def suggest(context: dict, wish: str = "") -> list[Idea]:
+    text = json.dumps(context, ensure_ascii=False)
+    if wish:
+        text += f"\nПожелание пользователя: {wish}"
+    return (await _parse(SUGGEST_SYSTEM, [{"type": "text", "text": text}], Ideas)).ideas
+
+
+# --- evening note -------------------------------------------------------------
+
+class Note(BaseModel):
+    text: str = Field(description="1-2 коротких предложения")
+
+
+NOTE_SYSTEM = """По итогам дня в КБЖУ дай один короткий практичный совет на вечер (1-2 \
+предложения, по-русски, без морали и смайлов). Например, чем добрать белок, если его мало, или \
+что лучше уже не есть. Если всё ровно, просто коротко похвали."""
+
+
+async def evening_note(context: dict) -> str:
+    return (await _parse(NOTE_SYSTEM, [{"type": "text",
+                                        "text": json.dumps(context, ensure_ascii=False)}], Note)).text

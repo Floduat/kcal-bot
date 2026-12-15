@@ -9,10 +9,11 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from starlette.routing import Mount
 
 from . import bot as tg
-from . import config, db, mcp_server, webapp
+from . import config, db, mcp_server, scheduler, webapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("main")
@@ -30,12 +31,14 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.exception("could not set bot menu")
     polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
+    sched = asyncio.create_task(scheduler.run())
     async with mcp.session_manager.run():
         try:
             yield
         finally:
             await dp.stop_polling()
             polling.cancel()
+            sched.cancel()
             await bot.session.close()
 
 
@@ -103,6 +106,26 @@ def changes(since: int = 0, uid: int = Depends(sync_user)) -> dict:
     seqs = [r["seq"] for r in rows] + [w["seq"] for w in wrows]
     cursor = max(seqs) if seqs else since
     return {"cursor": cursor, "meals": out, "weights": weights, "more": more}
+
+
+class ActivityDay(BaseModel):
+    day: str
+    steps: int = 0
+    active_kcal: float = 0
+    total_kcal: float = 0
+
+
+class ActivityIn(BaseModel):
+    days: list[ActivityDay]
+
+
+@app.post("/api/activity")
+def post_activity(body: ActivityIn, uid: int = Depends(sync_user)) -> dict:
+    """Steps and burned calories per day, read from Health Connect by the phone."""
+    for d in body.days[-31:]:
+        db.set_activity(uid, d.day[:10], max(0, d.steps), max(0.0, d.active_kcal),
+                        max(0.0, d.total_kcal))
+    return {"ok": True}
 
 
 app.mount("/app", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static"),

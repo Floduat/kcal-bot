@@ -27,9 +27,15 @@ Health Connect is an on-device Android API, so a server cannot write to it direc
 - Reply to a result to correct it ("it was 300 g, not 200").
 - "I had this for lunch" or "yesterday evening" sets the right time.
 - `/today` shows today's meals and totals.
+- Barcodes: a photo of a product's barcode pulls exact nutrition from [Open Food Facts](https://world.openfoodfacts.org).
+- Quick repeat: `/repeat` or the chips in the Web App re-log yesterday's or frequent meals in one tap.
+- Fridge: keep a list of what's at home (add items by text or by a photo of the fridge or a receipt captioned "холодос"). Food eaten from it is subtracted automatically.
+- "What should I eat?": `/eat` (or just ask "что съесть?") suggests 2–3 dishes that fit what's left of your daily macros, using the fridge first.
+- Activity: the phone app reads steps and burned calories from Health Connect. Optionally, active calories are added to the day's goal, and the day view shows your calorie balance.
+- Evening and weekly summaries, a reminder to log food and a reminder to weigh in, each at a time you pick in the Web App.
 - Weight tracking: send the bot a number (`82.4`) and it records your weight, shows the weekly change, plots it in the Web App and writes it to Health Connect.
 - A Telegram Web App (the "Дневник" menu button) with a daily view, a 14-day history, a daily goal and meal editing.
-- An MCP server per user with these tools: `list_pending`, `get_pending`, `save_meal`, `dismiss_pending`, `get_diary`, `delete_meal`, `log_weight` and `get_weights`. In API mode too, you can ask Claude about your diary ("how much protein did I eat this week?").
+- An MCP server per user with these tools: `list_pending`, `get_pending`, `save_meal`, `dismiss_pending`, `get_diary`, `delete_meal`, `get_today`, `get_fridge`, `set_fridge`, `log_weight` and `get_weights`. In API mode too, you can ask Claude about your diary ("how much protein did I eat this week?").
 
 ## Setup
 
@@ -62,7 +68,7 @@ Data lives in `./data` (SQLite and queued media).
 
 1. Install the APK from [Releases](../../releases) (it's built by GitHub Actions from `android/`).
 2. In the bot, send `/phone` to get the server address and your personal token, and paste them into the app.
-3. Tap "Дать доступ к Health Connect" and allow nutrition and weight.
+3. Tap "Дать доступ к Health Connect" and allow nutrition, weight, and (optionally) steps and calories burned.
 4. In Samsung Health: Settings → Health Connect, and allow Samsung Health to read nutrition and weight.
 
 The app needs Android 9+ with Health Connect (built into Android 14+, otherwise install it from Google Play).
@@ -97,6 +103,8 @@ server/app/
   bot.py         Telegram handlers (aiogram)
   analyzer.py    Claude call and structured output
   media.py       Whisper transcription, video frames (ffmpeg)
+  barcode.py     Barcode decoding (zxing-cpp) and Open Food Facts lookup
+  scheduler.py   Summaries and reminders
   mcp_server.py  MCP tools
   webapp.py      Web App API (Telegram initData auth)
   static/        Web App page

@@ -98,8 +98,12 @@ class MainActivity : ComponentActivity() {
             val hc = when (HealthConnectClient.getSdkStatus(this@MainActivity)) {
                 HealthConnectClient.SDK_AVAILABLE -> {
                     val granted = HealthConnectClient.getOrCreate(this@MainActivity)
-                        .permissionController.getGrantedPermissions().containsAll(PERMISSIONS)
-                    if (granted) "доступ есть" else "нужно дать доступ"
+                        .permissionController.getGrantedPermissions()
+                    when {
+                        granted.containsAll(PERMISSIONS) -> "доступ есть"
+                        granted.containsAll(REQUIRED) -> "еда и вес — да, активность — нет"
+                        else -> "нужно дать доступ"
+                    }
                 }
                 HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
                     "обнови Health Connect"

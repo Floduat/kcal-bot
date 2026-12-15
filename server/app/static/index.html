@@ -55,7 +55,37 @@
   .presets button.on { background: var(--accent); color: var(--accent-text); }
   .chart { position: relative; }
   .gline { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--hint); opacity: .7; pointer-events: none; }
-  .tabs button { padding: 8px 4px; }
+  .tabs button { padding: 8px 2px; font-size: 14px; }
+  .tabs button[data-tab="settings"] { flex: 0 0 44px; font-size: 17px; }
+  .act { display: flex; gap: 14px; margin-top: 12px; font-size: 13px; color: var(--hint); flex-wrap: wrap; }
+  .act b { color: var(--text); font-weight: 600; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin: -2px 0 8px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; border: 0; border-radius: 16px; padding: 7px 12px; font: inherit; font-size: 13px;
+          background: var(--bg2); color: var(--text); white-space: nowrap; }
+  .chip i { font-style: normal; color: var(--hint); margin-left: 4px; }
+  .frow { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--sep); }
+  .frow:last-child { border-bottom: 0; }
+  .frow .n { flex: 1; }
+  .frow input { width: 74px; padding: 7px 8px; text-align: right; }
+  .frow .u { width: 26px; color: var(--hint); font-size: 13px; }
+  .frow button { border: 0; background: none; color: var(--hint); font-size: 18px; padding: 0 4px; }
+  .idea { padding: 12px 0; border-bottom: 1px solid var(--sep); }
+  .idea:last-child { border-bottom: 0; }
+  .idea .h { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
+  .idea .s { color: var(--hint); font-size: 13px; margin-top: 3px; }
+  .idea button { margin-top: 8px; border: 0; border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 13px;
+                 background: var(--bg2); color: var(--accent); font-weight: 600; }
+  .switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; }
+  .switch input[type=checkbox] { width: 44px; height: 26px; appearance: none; background: var(--bg2); border-radius: 13px;
+                                 position: relative; padding: 0; flex: none; transition: background .2s; }
+  .switch input[type=checkbox]::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+                                        border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: left .2s; }
+  .switch input[type=checkbox]:checked { background: var(--accent); }
+  .switch input[type=checkbox]:checked::after { left: 21px; }
+  .switch .t span { display: block; color: var(--hint); font-size: 12px; }
+  .switch input[type=time], .switch select { width: auto; padding: 7px 8px; }
+  .tsel { display: flex; gap: 6px; align-items: center; }
   .wtop { display: flex; justify-content: space-between; align-items: flex-end; }
   .wtop .big { margin-top: 0; }
   .wdiffs { text-align: right; font-size: 13px; color: var(--hint); }
@@ -116,7 +146,8 @@
   <button data-tab="day" class="on">День</button>
   <button data-tab="week">История</button>
   <button data-tab="weight">Вес</button>
-  <button data-tab="settings">Настройки</button>
+  <button data-tab="fridge">Холодос</button>
+  <button data-tab="settings">⚙︎</button>
 </div>
 
 <section id="day">
@@ -143,8 +174,9 @@
       </div>
       <div id="mrows"></div>
     </div>
+    <div class="act" id="act" hidden></div>
   </div>
-  <div class="card" id="meals"></div>
+  <div class="card"><div class="chips" id="chips"></div><div id="meals"></div></div>
 </section>
 
 <section id="week" hidden>
@@ -179,6 +211,26 @@
   <div class="card" id="wlist"></div>
 </section>
 
+<section id="fridge" hidden>
+  <div class="card">
+    <b>🍳 Что съесть?</b>
+    <div class="row" style="margin-top:10px">
+      <input id="wish" placeholder="пожелание, например «быстро и без готовки»">
+    </div>
+    <button class="btn" id="askeat">Подобрать под остаток КБЖУ</button>
+    <div id="ideas"></div>
+  </div>
+  <div class="card">
+    <b>В холодильнике</b>
+    <div id="flist" style="margin-top:6px"></div>
+    <div class="row" style="margin-top:10px">
+      <input id="fadd" placeholder="яйца 10 шт, курица 500 г">
+      <button class="btn" id="faddbtn" style="margin-top:0;flex:0 0 52px">＋</button>
+    </div>
+    <div class="note">Или пришли боту фото холодильника или чека с подписью «холодос». Съеденное из холодильника списывается само.</div>
+  </div>
+</section>
+
 <section id="settings" hidden>
   <div class="card">
     <b>Кто считает калории</b>
@@ -205,7 +257,24 @@
       <div><label><span class="dot c-c"></span>Углев., г</label><input id="gc" type="number" inputmode="numeric"></div>
     </div>
     <div class="note" id="macrocheck"></div>
+    <label class="switch"><div class="t">Цель под активность<span>Активные калории из Samsung Health добавляются к цели</span></div>
+      <input type="checkbox" id="adaptive"></label>
     <button class="btn" id="savegoal">Сохранить</button>
+  </div>
+  <div class="card">
+    <b>Уведомления</b>
+    <div class="switch"><div class="t">Итоги дня<span>Сколько осталось и совет на вечер</span></div>
+      <div class="tsel"><input type="time" id="t-evening"><input type="checkbox" data-for="t-evening"></div></div>
+    <div class="switch"><div class="t">Итоги недели<span>Средние КБЖУ, вес, шаги</span></div>
+      <div class="tsel"><select id="t-weekday">
+        <option value="1">Пн</option><option value="2">Вт</option><option value="3">Ср</option><option value="4">Чт</option>
+        <option value="5">Пт</option><option value="6">Сб</option><option value="7">Вс</option></select>
+        <input type="time" id="t-weekly"><input type="checkbox" data-for="t-weekly"></div></div>
+    <div class="switch"><div class="t">Напомнить поесть<span>Если к этому времени нет ни одной записи</span></div>
+      <div class="tsel"><input type="time" id="t-meal"><input type="checkbox" data-for="t-meal"></div></div>
+    <div class="switch"><div class="t">Напомнить про вес<span>Если сегодня ещё не взвешивался</span></div>
+      <div class="tsel"><input type="time" id="t-weight"><input type="checkbox" data-for="t-weight"></div></div>
+    <button class="btn" id="savenotif">Сохранить</button>
   </div>
   <div class="card">
     <b>Коннектор для Claude</b>
@@ -275,7 +344,15 @@ async function loadDay() {
   const data = await api('/day?date=' + iso(cur));
   meals = data.meals;
   const sum = (k) => meals.reduce((a, m) => a + m[k], 0);
-  const kcal = sum('kcal'), goal = me.goal_kcal;
+  const kcal = sum('kcal'), goal = data.goal_kcal || me.goal_kcal;
+  const a = data.activity;
+  $('act').hidden = !a;
+  if (a) {
+    let t = `<div>👟 <b>${r0(a.steps).toLocaleString('ru-RU')}</b> шагов</div><div>🔥 <b>${r0(a.active_kcal)}</b> активных ккал</div>`;
+    if (a.total_kcal) { const bal = kcal - a.total_kcal; t += `<div>Баланс <b>${bal >= 0 ? '+' : '−'}${r0(Math.abs(bal))}</b></div>`; }
+    $('act').innerHTML = t;
+  }
+  loadChips();
   $('nogoal').hidden = !!goal; $('withgoal').hidden = !goal;
   if (!goal) {
     $('total').innerHTML = `${r0(kcal)} <small>ккал</small>`;
@@ -289,6 +366,7 @@ async function loadDay() {
     ring.classList.toggle('over', kcal > goal);
     $('rk').textContent = r0(kcal);
     $('rg').textContent = 'из ' + goal + ' ккал';
+    if (me.adaptive_goal && a && a.active_kcal && goal !== me.goal_kcal) $('rg').textContent = `из ${me.goal_kcal} + ${r0(a.active_kcal)}`;
     const left = goal - kcal;
     $('leftk').textContent = (left >= 0 ? r0(left) : '+' + r0(-left)) + ' ккал';
     $('leftk').className = left < 0 ? 'over' : '';
@@ -339,6 +417,14 @@ function renderSettings() {
   $('goal').value = me.goal_kcal || '';
   $('gp').value = me.goal_protein || ''; $('gf').value = me.goal_fat || ''; $('gc').value = me.goal_carbs || '';
   macroCheck();
+  $('adaptive').checked = me.adaptive_goal;
+  const setT = (id, v, def) => { $(id).value = v || def; document.querySelector(`[data-for="${id}"]`).checked = !!v; };
+  setT('t-evening', me.evening_time, '21:00');
+  const [wd, wt] = (me.weekly_time || '').split(' ');
+  $('t-weekday').value = wd || '7';
+  setT('t-weekly', wt, '20:00');
+  setT('t-meal', me.meal_remind_time, '14:00');
+  setT('t-weight', me.weight_remind_time, '08:30');
   $('mcpurl').textContent = me.mcp_url || 'PUBLIC_URL не задан на сервере';
   $('srv').textContent = me.server_url || '—';
   $('tok').textContent = me.sync_token;
@@ -350,6 +436,7 @@ document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   if (b.dataset.tab === 'week') loadWeek();
   if (b.dataset.tab === 'day') loadDay();
   if (b.dataset.tab === 'weight') loadWeight();
+  if (b.dataset.tab === 'fridge') loadFridge();
   tg.HapticFeedback.selectionChanged();
 });
 $('prev').onclick = () => { cur = new Date(cur.getTime() - 864e5); loadDay(); };
@@ -378,7 +465,8 @@ document.querySelectorAll('[data-split]').forEach((b) => b.onclick = () => {
 $('savegoal').onclick = async () => {
   me = await api('/settings', { method: 'POST', body: JSON.stringify({
     goal_kcal: Number($('goal').value || 0), goal_protein: Number($('gp').value || 0),
-    goal_fat: Number($('gf').value || 0), goal_carbs: Number($('gc').value || 0) }) });
+    goal_fat: Number($('gf').value || 0), goal_carbs: Number($('gc').value || 0),
+    adaptive_goal: $('adaptive').checked }) });
   renderSettings(); tg.HapticFeedback.notificationOccurred('success');
 };
 document.querySelectorAll('.copy').forEach((el) => el.onclick = () => {
@@ -412,6 +500,70 @@ $('e-del').onclick = () => tg.showConfirm('Удалить «' + editing.title + 
   await api('/meal/' + editing.id, { method: 'DELETE' });
   $('sheetbg').style.display = 'none'; loadDay();
 });
+
+$('savenotif').onclick = async () => {
+  const v = (id) => document.querySelector(`[data-for="${id}"]`).checked ? $(id).value : '';
+  const weekly = v('t-weekly') ? `${$('t-weekday').value} ${v('t-weekly')}` : '';
+  me = await api('/settings', { method: 'POST', body: JSON.stringify({
+    evening_time: v('t-evening'), weekly_time: weekly, meal_remind_time: v('t-meal'), weight_remind_time: v('t-weight') }) });
+  renderSettings(); tg.HapticFeedback.notificationOccurred('success');
+};
+
+async function loadChips() {
+  if (iso(cur) !== iso(new Date())) { $('chips').hidden = true; return; }
+  const { meals: fr } = await api('/frequent');
+  $('chips').hidden = !fr.length;
+  $('chips').innerHTML = fr.map((m) => `<button class="chip" data-id="${m.id}">＋ ${esc(m.title)}<i>${r0(m.kcal)}</i></button>`).join('');
+}
+$('chips').onclick = async (e) => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  await api(`/meal/${c.dataset.id}/repeat`, { method: 'POST' });
+  tg.HapticFeedback.notificationOccurred('success'); loadDay();
+};
+
+let fridge = [];
+const UNITS = { 'г': ['г', 1], 'гр': ['г', 1], 'кг': ['г', 1000], 'мл': ['мл', 1], 'л': ['мл', 1000], 'шт': ['шт', 1] };
+function parseItems(t) {
+  return t.split(/[,;\n]+/).map((p) => p.trim()).filter(Boolean).map((p) => {
+    const m = p.match(/^(.*?)\s*(\d+(?:[.,]\d+)?)\s*(г|гр|кг|мл|л|шт)?\.?$/i);
+    if (m && m[1]) { const [u, k] = UNITS[(m[3] || 'шт').toLowerCase()]; return { name: m[1].trim(), qty: parseFloat(m[2].replace(',', '.')) * k, unit: u }; }
+    return { name: p, qty: null, unit: '' };
+  });
+}
+async function saveFridge() { fridge = (await api('/fridge', { method: 'PUT', body: JSON.stringify({ items: fridge }) })).items; renderFridge(); }
+function renderFridge() {
+  $('flist').innerHTML = fridge.length ? fridge.map((f, i) => `
+    <div class="frow" data-i="${i}"><div class="n">${esc(f.name)}</div>
+      <input type="number" inputmode="decimal" value="${f.qty ?? ''}" placeholder="—"><div class="u">${f.unit || ''}</div>
+      <button data-del>×</button></div>`).join('') : '<div class="empty">Пусто</div>';
+}
+async function loadFridge() { fridge = (await api('/fridge')).items; renderFridge(); }
+$('flist').addEventListener('change', (e) => {
+  const row = e.target.closest('.frow'); if (!row) return;
+  const v = e.target.value; fridge[row.dataset.i].qty = v === '' ? null : Number(v); saveFridge();
+});
+$('flist').addEventListener('click', (e) => {
+  if (!e.target.hasAttribute('data-del')) return;
+  fridge.splice(e.target.closest('.frow').dataset.i, 1); saveFridge();
+});
+$('faddbtn').onclick = () => { const t = $('fadd').value.trim(); if (!t) return; fridge.push(...parseItems(t)); $('fadd').value = ''; saveFridge(); };
+let ideas = [];
+$('askeat').onclick = async () => {
+  if (me.mode !== 'api') { tg.showAlert('В MCP-режиме спроси у Claude «что мне съесть?»'); return; }
+  $('askeat').disabled = true; $('askeat').textContent = 'Думаю…';
+  try { ideas = (await api('/suggest', { method: 'POST', body: JSON.stringify({ wish: $('wish').value }) })).ideas; }
+  finally { $('askeat').disabled = false; $('askeat').textContent = 'Подобрать под остаток КБЖУ'; }
+  $('ideas').innerHTML = ideas.map((i, n) => `
+    <div class="idea"><div class="h"><div>${esc(i.title)}</div><div>${r0(i.kcal)}</div></div>
+      <div class="s">Б ${r0(i.protein)} · Ж ${r0(i.fat)} · У ${r0(i.carbs)}. ${esc(i.why)}</div>
+      <button data-n="${n}">✅ Съел</button></div>`).join('');
+};
+$('ideas').onclick = async (e) => {
+  const n = e.target.dataset.n; if (n === undefined) return;
+  const i = ideas[n];
+  await api('/ate', { method: 'POST', body: JSON.stringify({ title: i.title, kcal: i.kcal, protein: i.protein, fat: i.fat, carbs: i.carbs }) });
+  e.target.textContent = 'Записано'; e.target.disabled = true; tg.HapticFeedback.notificationOccurred('success');
+};
 
 let wdays = 30;
 const fmtKg = (v) => v.toFixed(1).replace('.', ',');

@@ -26,7 +26,7 @@ INSTRUCTIONS = """Дневник питания из Telegram-бота. Поль
 4. save_meal(entry_id=..., ...) — бот покажет результат пользователю, а запись уйдёт в Health Connect.
 Если в записи нет еды, вызови dismiss_pending.
 
-Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.\nВес: log_weight и get_weights. Дневник: get_diary.
+Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.\nВес: log_weight и get_weights. Дневник: get_diary.\n«Что съесть?»: get_today (там остаток КБЖУ и холодильник), предложи 2-3 варианта с граммами; съеденное сохраняй через save_meal. Если еда приготовлена из холодильника, обнови его через set_fridge(replace=true).
 Названия по-русски, коротко."""
 
 
@@ -174,6 +174,28 @@ def build() -> MCPServer:
             raise ValueError("нет такой записи")
         db.delete_meal(meal_id)
         return "ok"
+
+    @mcp.tool()
+    def get_today(ctx: Context) -> dict:
+        """Сегодня: что съедено, цели, сколько осталось по КБЖУ, активность и холодильник.
+        Используй, когда спрашивают «что мне съесть»."""
+        return service.day_context(_user(ctx)["user_id"])
+
+    @mcp.tool()
+    def get_fridge(ctx: Context) -> list[dict]:
+        """Что лежит в холодильнике."""
+        return db.fridge(_user(ctx)["user_id"])
+
+    @mcp.tool()
+    def set_fridge(ctx: Context, items: list[analyzer.FridgeItem], replace: bool = False) -> list[dict]:
+        """Добавить продукты в холодильник (или заменить весь список при replace=true).
+        Единицы: г, мл или шт."""
+        uid = _user(ctx)["user_id"]
+        data = [i.model_dump() for i in items]
+        if replace:
+            db.set_fridge(uid, data)
+            return data
+        return service.fridge_add(uid, data)
 
     @mcp.tool()
     def log_weight(ctx: Context, kg: float, days_ago: int = 0) -> dict:

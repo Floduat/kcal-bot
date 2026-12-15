@@ -8,7 +8,7 @@ import secrets
 import os
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import config
 
@@ -41,9 +41,6 @@ CREATE TABLE IF NOT EXISTS users (
     user_id     INTEGER PRIMARY KEY,
     mode        TEXT NOT NULL,           -- 'api' or 'mcp'
     goal_kcal   INTEGER NOT NULL DEFAULT 0,
-    goal_protein INTEGER NOT NULL DEFAULT 0,
-    goal_fat    INTEGER NOT NULL DEFAULT 0,
-    goal_carbs  INTEGER NOT NULL DEFAULT 0,
     mcp_token   TEXT NOT NULL UNIQUE,
     sync_token  TEXT NOT NULL UNIQUE     -- for the Android bridge
 );
@@ -58,6 +55,28 @@ CREATE TABLE IF NOT EXISTS weights (
     seq         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS weights_seq ON weights(seq);
+-- Daily activity read from Health Connect by the phone
+CREATE TABLE IF NOT EXISTS activity (
+    user_id     INTEGER NOT NULL,
+    day         TEXT NOT NULL,           -- YYYY-MM-DD
+    steps       INTEGER NOT NULL DEFAULT 0,
+    active_kcal REAL NOT NULL DEFAULT 0,
+    total_kcal  REAL NOT NULL DEFAULT 0,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (user_id, day)
+);
+CREATE TABLE IF NOT EXISTS fridge (
+    user_id     INTEGER PRIMARY KEY,
+    items       TEXT NOT NULL,           -- JSON list of {"name", "amount"}
+    updated_at  TEXT NOT NULL
+);
+-- One row per sent notification so the scheduler doesn't repeat itself
+CREATE TABLE IF NOT EXISTS notified (
+    user_id     INTEGER NOT NULL,
+    kind        TEXT NOT NULL,
+    day         TEXT NOT NULL,
+    PRIMARY KEY (user_id, kind, day)
+);
 -- Food waiting for Claude in MCP mode
 CREATE TABLE IF NOT EXISTS pending (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -72,6 +91,19 @@ CREATE TABLE IF NOT EXISTS pending (
 """
 
 
+# Columns added after the first release; created by migration on start.
+USER_EXTRA = {
+    "goal_protein": "INTEGER NOT NULL DEFAULT 0",
+    "goal_fat": "INTEGER NOT NULL DEFAULT 0",
+    "goal_carbs": "INTEGER NOT NULL DEFAULT 0",
+    "adaptive_goal": "INTEGER NOT NULL DEFAULT 0",   # add active kcal to the goal
+    "evening_time": "TEXT NOT NULL DEFAULT ''",       # HH:MM, '' = off
+    "weekly_time": "TEXT NOT NULL DEFAULT ''",        # 'D HH:MM', D: 1=Mon..7=Sun
+    "meal_remind_time": "TEXT NOT NULL DEFAULT ''",   # nag if nothing eaten by then
+    "weight_remind_time": "TEXT NOT NULL DEFAULT ''", # ask for weight if none today
+}
+
+
 def conn() -> sqlite3.Connection:
     global _conn
     if _conn is None:
@@ -82,9 +114,9 @@ def conn() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.executescript(SCHEMA)
         cols = {r["name"] for r in _conn.execute("PRAGMA table_info(users)")}
-        for col in ("goal_protein", "goal_fat", "goal_carbs"):
+        for col, decl in USER_EXTRA.items():
             if col not in cols:
-                _conn.execute(f"ALTER TABLE users ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+                _conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
     return _conn
 
 
@@ -189,8 +221,7 @@ def user_by_token(token: str, kind: str = "mcp") -> sqlite3.Row | None:
 
 
 def set_user(user_id: int, **fields) -> None:
-    allowed = {"mode", "goal_kcal", "goal_protein", "goal_fat", "goal_carbs",
-               "mcp_token", "sync_token"}
+    allowed = {"mode", "goal_kcal", "mcp_token", "sync_token", *USER_EXTRA}
     sets = {k: v for k, v in fields.items() if k in allowed}
     if not sets:
         return
@@ -302,4 +333,77 @@ def weight_changes_since(user_id: int, seq: int, limit: int = 500) -> list[sqlit
     return conn().execute(
         "SELECT * FROM weights WHERE user_id=? AND seq > ? ORDER BY seq LIMIT ?",
         (user_id, seq, limit),
+    ).fetchall()
+
+
+def all_users() -> list[sqlite3.Row]:
+    return conn().execute("SELECT * FROM users").fetchall()
+
+
+# --- activity -----------------------------------------------------------------
+
+def set_activity(user_id: int, day: str, steps: int, active_kcal: float, total_kcal: float) -> None:
+    with _lock, conn() as c:
+        c.execute(
+            """INSERT INTO activity(user_id, day, steps, active_kcal, total_kcal, updated_at)
+               VALUES(?,?,?,?,?,?)
+               ON CONFLICT(user_id, day) DO UPDATE SET steps=excluded.steps,
+               active_kcal=excluded.active_kcal, total_kcal=excluded.total_kcal,
+               updated_at=excluded.updated_at""",
+            (user_id, day, steps, active_kcal, total_kcal, now().isoformat()),
+        )
+
+
+def activity(user_id: int, day: str) -> sqlite3.Row | None:
+    return conn().execute(
+        "SELECT * FROM activity WHERE user_id=? AND day=?", (user_id, day)
+    ).fetchone()
+
+
+def activity_range(user_id: int, start: str, end: str) -> list[sqlite3.Row]:
+    return conn().execute(
+        "SELECT * FROM activity WHERE user_id=? AND day>=? AND day<? ORDER BY day",
+        (user_id, start, end),
+    ).fetchall()
+
+
+# --- fridge -------------------------------------------------------------------
+
+def fridge(user_id: int) -> list[dict]:
+    row = conn().execute("SELECT items FROM fridge WHERE user_id=?", (user_id,)).fetchone()
+    return json.loads(row["items"]) if row else []
+
+
+def set_fridge(user_id: int, items: list[dict]) -> None:
+    with _lock, conn() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO fridge(user_id, items, updated_at) VALUES(?,?,?)",
+            (user_id, json.dumps(items, ensure_ascii=False), now().isoformat()),
+        )
+
+
+# --- notifications ------------------------------------------------------------
+
+def mark_notified(user_id: int, kind: str, day: str) -> bool:
+    """Returns True if this is the first time (and records it)."""
+    with _lock, conn() as c:
+        cur = c.execute(
+            "INSERT OR IGNORE INTO notified(user_id, kind, day) VALUES(?,?,?)",
+            (user_id, kind, day),
+        )
+        return cur.rowcount == 1
+
+
+# --- frequent meals -----------------------------------------------------------
+
+def frequent_meals(user_id: int, days: int = 30, limit: int = 8) -> list[sqlite3.Row]:
+    """Most often eaten titles, newest row of each."""
+    since = (now() - timedelta(days=days)).isoformat()
+    return conn().execute(
+        """SELECT m.* FROM meals m JOIN (
+               SELECT title, COUNT(*) n, MAX(id) last_id FROM meals
+               WHERE user_id=? AND deleted=0 AND eaten_at>=? GROUP BY lower(title)
+               HAVING n >= 2 ORDER BY n DESC, last_id DESC LIMIT ?
+           ) f ON m.id = f.last_id ORDER BY f.n DESC""",
+        (user_id, since, limit),
     ).fetchall()

@@ -3,7 +3,12 @@ package xyz.kcalbot.bridge
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.MealType
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.WeightRecord
@@ -15,13 +20,27 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import org.json.JSONArray
+import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.Period
 
-val PERMISSIONS = setOf(
+/** Needed to write meals and weight. */
+val REQUIRED = setOf(
     HealthPermission.getWritePermission(NutritionRecord::class),
     HealthPermission.getReadPermission(NutritionRecord::class),
     HealthPermission.getWritePermission(WeightRecord::class),
 )
+
+/** Optional: steps and burned calories for the adaptive goal. */
+val ACTIVITY = setOf(
+    HealthPermission.getReadPermission(StepsRecord::class),
+    HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+    HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+    HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND,
+)
+
+val PERMISSIONS = REQUIRED + ACTIVITY
 
 class Prefs(context: Context) {
     private val p = context.getSharedPreferences("kcal", Context.MODE_PRIVATE)
@@ -95,6 +114,58 @@ private fun fetch(server: String, token: String, since: Long): JSONObject {
     }
 }
 
+private fun post(server: String, token: String, path: String, body: String) {
+    val conn = URL("$server$path").openConnection() as HttpURLConnection
+    conn.requestMethod = "POST"
+    conn.doOutput = true
+    conn.setRequestProperty("Authorization", "Bearer $token")
+    conn.setRequestProperty("Content-Type", "application/json")
+    conn.connectTimeout = 15_000
+    conn.readTimeout = 30_000
+    try {
+        conn.outputStream.use { it.write(body.toByteArray()) }
+        val code = conn.responseCode
+        if (code != 200) error("сервер ответил $code")
+    } finally {
+        conn.disconnect()
+    }
+}
+
+/** Steps and calories for the last 7 days, per local day. Returns days sent or null. */
+private suspend fun pushActivity(hc: HealthConnectClient, prefs: Prefs): Int? {
+    val granted = hc.permissionController.getGrantedPermissions()
+    val read = ACTIVITY - HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+    if (!granted.containsAll(read)) return null
+    val today = LocalDate.now()
+    val start = today.minusDays(6).atStartOfDay()
+    val end = today.plusDays(1).atStartOfDay()
+    val buckets = hc.aggregateGroupByPeriod(
+        AggregateGroupByPeriodRequest(
+            metrics = setOf(
+                StepsRecord.COUNT_TOTAL,
+                ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+                TotalCaloriesBurnedRecord.ENERGY_TOTAL,
+            ),
+            timeRangeFilter = TimeRangeFilter.between(start, end),
+            timeRangeSlicer = Period.ofDays(1),
+        )
+    )
+    val days = JSONArray()
+    for (b in buckets) {
+        val r = b.result
+        days.put(JSONObject().apply {
+            put("day", b.startTime.toLocalDate().toString())
+            put("steps", r[StepsRecord.COUNT_TOTAL] ?: 0L)
+            put("active_kcal", r[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0)
+            put("total_kcal", r[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories ?: 0.0)
+        })
+    }
+    withContext(Dispatchers.IO) {
+        post(prefs.server, prefs.token, "/api/activity", JSONObject().put("days", days).toString())
+    }
+    return days.length()
+}
+
 /** Pulls changes from the server and applies them to Health Connect. Returns a status line. */
 suspend fun syncOnce(context: Context): String {
     val prefs = Prefs(context)
@@ -102,7 +173,7 @@ suspend fun syncOnce(context: Context): String {
     if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE)
         return "Health Connect недоступен"
     val hc = HealthConnectClient.getOrCreate(context)
-    if (!hc.permissionController.getGrantedPermissions().containsAll(PERMISSIONS))
+    if (!hc.permissionController.getGrantedPermissions().containsAll(REQUIRED))
         return "нет разрешений Health Connect"
 
     var written = 0
@@ -137,5 +208,7 @@ suspend fun syncOnce(context: Context): String {
         prefs.cursor = body.getLong("cursor")
         if (!body.optBoolean("more", false)) break
     }
-    return "ок: записано $written, удалено $deleted"
+    val act = try { pushActivity(hc, prefs) } catch (e: Exception) { null }
+    val actText = if (act != null) ", активность за $act дн." else ""
+    return "ок: записано $written, удалено $deleted$actText"
 }

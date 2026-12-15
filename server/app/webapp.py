@@ -7,9 +7,9 @@ from datetime import datetime, timedelta
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import config, db
+from . import config, db, service
 
 router = APIRouter(prefix="/webapp")
 
@@ -51,6 +51,11 @@ def me(uid: int = Depends(tg_user)) -> dict:
         "goal_protein": u["goal_protein"],
         "goal_fat": u["goal_fat"],
         "goal_carbs": u["goal_carbs"],
+        "adaptive_goal": bool(u["adaptive_goal"]),
+        "evening_time": u["evening_time"],
+        "weekly_time": u["weekly_time"],
+        "meal_remind_time": u["meal_remind_time"],
+        "weight_remind_time": u["weight_remind_time"],
         "has_api_key": config.HAS_API_KEY,
         "mcp_url": f"{config.PUBLIC_URL}/u/{u['mcp_token']}/mcp" if config.PUBLIC_URL else "",
         "pending": len(db.pending_for(uid)),
@@ -65,7 +70,15 @@ def day(date: str = "", uid: int = Depends(tg_user)) -> dict:
     d = datetime.fromisoformat(date).replace(tzinfo=tz) if date else db.now()
     start = d.replace(hour=0, minute=0, second=0, microsecond=0)
     rows = db.meals_between(uid, start, start + timedelta(days=1))
-    return {"date": start.date().isoformat(), "meals": [_meal(r) for r in rows]}
+    day_s = start.date().isoformat()
+    a = db.activity(uid, day_s)
+    return {
+        "date": day_s,
+        "meals": [_meal(r) for r in rows],
+        "goal_kcal": service.effective_goal(uid, day_s),
+        "activity": {"steps": a["steps"], "active_kcal": a["active_kcal"],
+                     "total_kcal": a["total_kcal"]} if a else None,
+    }
 
 
 @router.get("/stats")
@@ -113,7 +126,16 @@ def remove_meal(meal_id: int, uid: int = Depends(tg_user)) -> dict:
     return {"ok": True}
 
 
+TIME_RE = r"^(|([01]\d|2[0-3]):[0-5]\d)$"
+WEEKLY_RE = r"^(|[1-7] ([01]\d|2[0-3]):[0-5]\d)$"
+
+
 class Settings(BaseModel):
+    adaptive_goal: bool | None = None
+    evening_time: str | None = Field(None, pattern=TIME_RE)
+    weekly_time: str | None = Field(None, pattern=WEEKLY_RE)
+    meal_remind_time: str | None = Field(None, pattern=TIME_RE)
+    weight_remind_time: str | None = Field(None, pattern=TIME_RE)
     mode: str | None = None
     goal_kcal: int | None = None
     goal_protein: int | None = None
@@ -134,6 +156,12 @@ def settings(body: Settings, uid: int = Depends(tg_user)) -> dict:
         v = getattr(body, k)
         if v is not None:
             db.set_user(uid, **{k: max(0, min(v, cap))})
+    if body.adaptive_goal is not None:
+        db.set_user(uid, adaptive_goal=int(body.adaptive_goal))
+    for k in ("evening_time", "weekly_time", "meal_remind_time", "weight_remind_time"):
+        v = getattr(body, k)
+        if v is not None:
+            db.set_user(uid, **{k: v})
     return me(uid)
 
 
@@ -166,3 +194,74 @@ def remove_weight(wid: int, uid: int = Depends(tg_user)) -> dict:
         raise HTTPException(404, "not found")
     db.delete_weight(wid)
     return {"ok": True}
+
+
+@router.get("/frequent")
+def frequent(uid: int = Depends(tg_user)) -> dict:
+    return {"meals": [_meal(r) for r in service.repeat_options(uid)]}
+
+
+@router.post("/meal/{meal_id}/repeat")
+async def repeat(meal_id: int, uid: int = Depends(tg_user)) -> dict:
+    _own(meal_id, uid)
+    new_id = await service.repeat_meal(uid, uid, meal_id)
+    return {"id": new_id}
+
+
+class FridgeItemIn(BaseModel):
+    name: str
+    qty: float | None = None
+    unit: str = ""
+
+
+class FridgeIn(BaseModel):
+    items: list[FridgeItemIn]
+
+
+@router.get("/fridge")
+def get_fridge(uid: int = Depends(tg_user)) -> dict:
+    return {"items": db.fridge(uid)}
+
+
+@router.put("/fridge")
+def put_fridge(body: FridgeIn, uid: int = Depends(tg_user)) -> dict:
+    items = [i.model_dump() for i in body.items if i.name.strip()][:200]
+    db.set_fridge(uid, items)
+    return {"items": items}
+
+
+class SuggestIn(BaseModel):
+    wish: str = ""
+
+
+@router.post("/suggest")
+async def suggest(body: SuggestIn, uid: int = Depends(tg_user)) -> dict:
+    if not config.HAS_API_KEY or db.user(uid)["mode"] != "api":
+        raise HTTPException(400, "В MCP-режиме спроси у Claude «что мне съесть?»")
+    from . import analyzer
+
+    ideas = await analyzer.suggest(service.day_context(uid), body.wish[:300])
+    return {"ideas": [i.model_dump() for i in ideas]}
+
+
+class AteIn(BaseModel):
+    title: str
+    kcal: float
+    protein: float
+    fat: float
+    carbs: float
+
+
+@router.post("/ate")
+async def ate(body: AteIn, uid: int = Depends(tg_user)) -> dict:
+    from . import analyzer
+
+    h = db.now().hour
+    mt = "breakfast" if h < 11 else "lunch" if h < 16 else "dinner" if h < 22 else "snack"
+    est = analyzer.Estimate(
+        is_food=True, title=body.title[:200], meal_type=mt, eaten_minutes_ago=0, comment="",
+        items=[analyzer.Item(name=body.title[:200], grams=0, kcal=body.kcal, protein=body.protein,
+                             fat=body.fat, carbs=body.carbs)],
+    )
+    mid = await service.save_meal(uid, uid, analyzer.Meal.from_estimate(est), "идея: " + body.title)
+    return {"id": mid}

@@ -17,7 +17,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from . import analyzer, config, db, media, service
+from . import analyzer, barcode, config, db, media, service
 from .service import fmt
 
 log = logging.getLogger("bot")
@@ -90,9 +90,18 @@ async def collect(bot: Bot, messages: list[Message]):
     return images, text, source[:2000]
 
 
+FRIDGE_RE = re.compile(r"^/fridge|холодос|холодильник|холодос|^чек\b|покупки", re.IGNORECASE)
+EAT_RE = re.compile(r"^\s*(/eat\b|что\s+(бы\s+)?(мне\s+)?(съесть|поесть|пожрать|приготовить))",
+                    re.IGNORECASE)
+
+
 async def handle(bot: Bot, messages: list[Message]) -> None:
     first = messages[0]
     user_id = first.from_user.id
+    caption = first.caption or ""
+    if any(m.photo or m.document for m in messages) and FRIDGE_RE.search(caption):
+        await fridge_photo(bot, messages)
+        return
     u = db.user(user_id)
     reply_to = first.reply_to_message
     prev = None
@@ -110,6 +119,11 @@ async def handle(bot: Bot, messages: list[Message]) -> None:
     if not images and not text:
         await status.edit_text("Не понял, что это. Кинь фото, текст, голосовое или видео.")
         return
+    if images:
+        codes = await barcode.describe([data for data, _ in images])
+        if codes:
+            text = (text + "\n" + codes).strip()
+            source += " | штрихкод"
 
     if u["mode"] == "mcp" or not config.HAS_API_KEY:
         pid = db.add_pending(user_id, first.chat.id, text, images, prev["id"] if prev else None)
@@ -133,7 +147,8 @@ async def handle(bot: Bot, messages: list[Message]) -> None:
             ensure_ascii=False,
         )
     try:
-        meal = await analyzer.estimate(parts, db.now(), previous)
+        meal = await analyzer.estimate(parts, db.now(), previous,
+                                       fridge=db.fridge(user_id) or None)
     except analyzer.NotFood as e:
         await status.edit_text("Не вижу тут еды." + (f" {html.escape(str(e))}" if str(e) else ""))
         return
@@ -157,6 +172,9 @@ async def start(m: Message) -> None:
         "Ответь на мой расчёт, чтобы поправить (\"там 300 г, а не 200\").\n\n"
         "Вес записывается просто числом: <code>82.4</code>.\n\n"
         "/today — что съедено сегодня\n"
+        "/repeat — повторить вчерашнее или частое\n"
+        "/eat — что съесть, чтобы попасть в норму\n"
+        "/fridge — холодильник (можно фото с подписью «холодос»)\n"
         "/mode — кто считает: бот через API или Claude через MCP\n"
         "/mcp — ссылка для подключения к Claude\n"
         "/phone — настройки для приложения на телефоне"
@@ -231,6 +249,177 @@ async def phone(m: Message) -> None:
         f"Сервер: <code>{config.PUBLIC_URL or '(PUBLIC_URL не задан)'}</code>\n"
         f"Токен: <code>{u['sync_token']}</code>"
     )
+
+
+# --- repeat -------------------------------------------------------------------
+
+def _repeat_kb(user_id: int) -> InlineKeyboardMarkup | None:
+    opts = service.repeat_options(user_id)
+    if not opts:
+        return None
+    rows = [[InlineKeyboardButton(text=f"{r['title']} · {fmt(r['kcal'])}",
+                                  callback_data=f"rep:{r['id']}")] for r in opts]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.message(Command("repeat"))
+async def repeat_cmd(m: Message) -> None:
+    kb = _repeat_kb(m.from_user.id)
+    if not kb:
+        await m.answer("Пока нечего повторять: нужны записи за вчера или блюда, которые ты ел хотя бы дважды.")
+        return
+    await m.answer("Что записать ещё раз? Вчерашнее и частое:", reply_markup=kb)
+
+
+@router.callback_query(F.data == "repeat")
+async def repeat_menu_cb(cb: CallbackQuery) -> None:
+    await cb.answer()
+    kb = _repeat_kb(cb.from_user.id)
+    await cb.message.answer("Что записать ещё раз?" if kb else "Пока нечего повторять.", reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("rep:"))
+async def repeat_cb(cb: CallbackQuery) -> None:
+    mid = await service.repeat_meal(cb.from_user.id, cb.message.chat.id, int(cb.data[4:]))
+    await cb.answer("Записал" if mid else "Не нашёл")
+
+
+# --- fridge -------------------------------------------------------------------
+
+UNITS = {"г": ("г", 1), "гр": ("г", 1), "кг": ("г", 1000), "мл": ("мл", 1), "л": ("мл", 1000),
+         "шт": ("шт", 1)}
+ITEM_RE = re.compile(r"^(.*?)\s*(\d+(?:[.,]\d+)?)\s*(г|гр|кг|мл|л|шт)?\.?$", re.IGNORECASE)
+
+
+def parse_items(text: str) -> list[dict]:
+    out = []
+    for part in re.split(r"[,;\n]+", text):
+        part = part.strip(" .-•")
+        if not part:
+            continue
+        m = ITEM_RE.match(part)
+        if m and m.group(1):
+            unit, mul = UNITS.get((m.group(3) or "шт").lower(), ("шт", 1))
+            out.append({"name": m.group(1).strip(), "qty": float(m.group(2).replace(",", ".")) * mul,
+                        "unit": unit})
+        else:
+            out.append({"name": part, "qty": None, "unit": ""})
+    return out
+
+
+def _fridge_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🍳 Что съесть?", callback_data="eat"),
+        InlineKeyboardButton(text="🧹 Очистить", callback_data="fridge:clear"),
+    ]])
+
+
+@router.message(Command("fridge"))
+async def fridge_cmd(m: Message) -> None:
+    rest = (m.text or "").split(maxsplit=1)
+    if len(rest) > 1:
+        service.fridge_add(m.from_user.id, parse_items(rest[1]))
+    await m.answer(service.fridge_text(db.fridge(m.from_user.id)), reply_markup=_fridge_kb())
+
+
+async def fridge_photo(bot: Bot, messages: list[Message]) -> None:
+    first = messages[0]
+    if not config.HAS_API_KEY or db.user(first.from_user.id)["mode"] != "api":
+        await first.reply("Фото холодильника разбирает только режим API. В MCP-режиме скажи Claude "
+                          "«вот что у меня в холодильнике» — он сохранит через set_fridge.")
+        return
+    status = await first.reply("Смотрю, что там…")
+    images, _, _ = await collect(bot, messages)
+    try:
+        items = await analyzer.read_fridge([analyzer.image_part(d, mt) for d, mt in images])
+    except Exception:
+        log.exception("fridge photo failed")
+        await status.edit_text("Не получилось разобрать фото.")
+        return
+    service.fridge_add(first.from_user.id, [i.model_dump() for i in items])
+    await status.edit_text(f"Добавил {len(items)} шт.\n\n" + service.fridge_text(db.fridge(first.from_user.id)),
+                           reply_markup=_fridge_kb())
+
+
+@router.callback_query(F.data == "fridge:clear")
+async def fridge_clear(cb: CallbackQuery) -> None:
+    db.set_fridge(cb.from_user.id, [])
+    await cb.message.edit_text(service.fridge_text([]))
+    await cb.answer("Очистил")
+
+
+# --- what to eat --------------------------------------------------------------
+
+_ideas: dict[int, list] = {}
+
+
+async def suggest(m: Message, user_id: int, wish: str) -> None:
+    if not config.HAS_API_KEY or db.user(user_id)["mode"] != "api":
+        await m.answer("В MCP-режиме спроси у Claude «что мне съесть?» — у него есть твой дневник и холодильник.")
+        return
+    status = await m.answer("Думаю, что тебе съесть…")
+    try:
+        ideas = await analyzer.suggest(service.day_context(user_id), wish)
+    except Exception:
+        log.exception("suggest failed")
+        await status.edit_text("Не получилось придумать, попробуй ещё раз.")
+        return
+    ctx = service.day_context(user_id)
+    head = "🍳 <b>Что съесть</b>"
+    if ctx["left"].get("kcal") is not None:
+        head += f" (осталось {ctx['left']['kcal']} ккал"
+        if ctx["left"].get("protein") is not None:
+            head += f", белка {ctx['left']['protein']} г"
+        head += ")"
+    lines = [head, ""]
+    for n, i in enumerate(ideas, 1):
+        lines.append(f"<b>{n}. {html.escape(i.title)}</b> — {fmt(i.kcal)} ккал")
+        lines.append(f"Б {fmt(i.protein)} · Ж {fmt(i.fat)} · У {fmt(i.carbs)}. {html.escape(i.why)}")
+        lines.append("")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=f"✅ Съел {n}", callback_data=f"ate:{n - 1}")
+        for n in range(1, len(ideas) + 1)]])
+    await status.edit_text("\n".join(lines).strip(), reply_markup=kb)
+    _ideas[status.message_id] = ideas
+    while len(_ideas) > 50:
+        _ideas.pop(next(iter(_ideas)))
+
+
+@router.message(Command("eat"))
+async def eat_cmd(m: Message) -> None:
+    wish = (m.text or "").split(maxsplit=1)
+    await suggest(m, m.from_user.id, wish[1] if len(wish) > 1 else "")
+
+
+@router.message(~F.reply_to_message, F.text.regexp(EAT_RE))
+async def eat_text(m: Message) -> None:
+    await suggest(m, m.from_user.id, EAT_RE.sub("", m.text or "").strip(" ?"))
+
+
+@router.callback_query(F.data == "eat")
+async def eat_cb(cb: CallbackQuery) -> None:
+    await cb.answer()
+    await suggest(cb.message, cb.from_user.id, "")
+
+
+@router.callback_query(F.data.startswith("ate:"))
+async def ate_cb(cb: CallbackQuery) -> None:
+    ideas = _ideas.get(cb.message.message_id)
+    n = int(cb.data[4:])
+    if not ideas or n >= len(ideas):
+        await cb.answer("Устарело, спроси ещё раз")
+        return
+    i = ideas[n]
+    est = analyzer.Estimate(
+        is_food=True, title=i.title, meal_type="unknown", eaten_minutes_ago=0, comment="",
+        items=[analyzer.Item(name=i.title, grams=0, kcal=i.kcal, protein=i.protein, fat=i.fat,
+                             carbs=i.carbs)],
+    )
+    meal = analyzer.Meal.from_estimate(est)
+    h = db.now().hour
+    meal.meal_type = "breakfast" if h < 11 else "lunch" if h < 16 else "dinner" if h < 22 else "snack"
+    await service.save_meal(cb.from_user.id, cb.message.chat.id, meal, "идея: " + i.title)
+    await cb.answer("Записал")
 
 
 WEIGHT_RE = re.compile(r"^\s*(?:/weight|вес|weight)?\s*:?\s*(\d{2,3}(?:[.,]\d{1,2})?)\s*(?:кг|kg)?\s*$",
@@ -325,6 +514,9 @@ async def setup_menu(bot: Bot) -> None:
 
     await bot.set_my_commands([
         BotCommand(command="today", description="Что съедено сегодня"),
+        BotCommand(command="repeat", description="Повторить вчерашнее или частое"),
+        BotCommand(command="eat", description="Что съесть"),
+        BotCommand(command="fridge", description="Холодильник"),
         BotCommand(command="weight", description="Записать вес"),
         BotCommand(command="mode", description="Кто считает: API или MCP"),
         BotCommand(command="mcp", description="Ссылка для Claude"),
