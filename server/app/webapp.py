@@ -48,6 +48,9 @@ def me(uid: int = Depends(tg_user)) -> dict:
     return {
         "mode": u["mode"],
         "goal_kcal": u["goal_kcal"],
+        "goal_protein": u["goal_protein"],
+        "goal_fat": u["goal_fat"],
+        "goal_carbs": u["goal_carbs"],
         "has_api_key": config.HAS_API_KEY,
         "mcp_url": f"{config.PUBLIC_URL}/u/{u['mcp_token']}/mcp" if config.PUBLIC_URL else "",
         "pending": len(db.pending_for(uid)),
@@ -113,6 +116,9 @@ def remove_meal(meal_id: int, uid: int = Depends(tg_user)) -> dict:
 class Settings(BaseModel):
     mode: str | None = None
     goal_kcal: int | None = None
+    goal_protein: int | None = None
+    goal_fat: int | None = None
+    goal_carbs: int | None = None
 
 
 @router.post("/settings")
@@ -123,6 +129,9 @@ def settings(body: Settings, uid: int = Depends(tg_user)) -> dict:
         if body.mode == "api" and not config.HAS_API_KEY:
             raise HTTPException(400, "no API key on server")
         db.set_user(uid, mode=body.mode)
-    if body.goal_kcal is not None:
-        db.set_user(uid, goal_kcal=max(0, min(body.goal_kcal, 10000)))
+    for k, cap in (("goal_kcal", 10000), ("goal_protein", 1000), ("goal_fat", 1000),
+                   ("goal_carbs", 1500)):
+        v = getattr(body, k)
+        if v is not None:
+            db.set_user(uid, **{k: max(0, min(v, cap))})
     return me(uid)

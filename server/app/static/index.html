@@ -28,6 +28,33 @@
   .daynav { display: flex; align-items: center; justify-content: space-between; }
   .daynav button { border: 0; background: none; color: var(--accent); font-size: 22px; padding: 0 8px; }
   .daynav b { font-size: 17px; }
+  .ringwrap { display: flex; align-items: center; gap: 18px; margin-top: 12px; }
+  .ring { position: relative; width: 132px; height: 132px; flex: none; }
+  .ring svg { transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 12; stroke-linecap: round; }
+  .ring .track { stroke: var(--bg2); }
+  .ring .val { stroke: var(--accent); transition: stroke-dashoffset .6s cubic-bezier(.2,.8,.2,1); }
+  .ring .val.over { stroke: var(--danger); }
+  .ring .mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .ring .mid b { font-size: 28px; letter-spacing: -0.5px; line-height: 1; }
+  .ring .mid span { font-size: 12px; color: var(--hint); margin-top: 4px; }
+  .left b { display: block; font-size: 22px; letter-spacing: -0.3px; }
+  .left span { color: var(--hint); font-size: 13px; }
+  .left .over { color: var(--danger); }
+  .mrow { margin-top: 14px; }
+  .mrow .top { display: flex; justify-content: space-between; font-size: 14px; }
+  .mrow .top span { color: var(--hint); }
+  .mrow .top em { font-style: normal; color: var(--danger); font-size: 12px; margin-left: 4px; }
+  .mbar { height: 8px; border-radius: 4px; background: var(--bg2); margin-top: 6px; overflow: hidden; }
+  .mbar i { display: block; height: 100%; border-radius: 4px; transition: width .6s cubic-bezier(.2,.8,.2,1); }
+  .c-p { background: #7b61ff; } .c-f { background: #f5a524; } .c-c { background: #20b26b; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+  .presets { display: flex; gap: 6px; margin-top: 10px; }
+  .presets button { flex: 1; border: 0; border-radius: 10px; padding: 9px 4px; font: inherit; font-size: 13px;
+                    background: var(--bg2); color: var(--text); }
+  .presets button.on { background: var(--accent); color: var(--accent-text); }
+  .chart { position: relative; }
+  .gline { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--hint); opacity: .7; pointer-events: none; }
   .big { font-size: 34px; font-weight: 700; letter-spacing: -0.5px; margin-top: 10px; }
   .big small { font-size: 15px; color: var(--hint); font-weight: 500; }
   .bar { height: 8px; border-radius: 4px; background: var(--bg2); margin: 10px 0 12px; overflow: hidden; }
@@ -44,10 +71,10 @@
   .meal .k { font-weight: 600; white-space: nowrap; }
   .empty { color: var(--hint); text-align: center; padding: 18px 0; }
   .chart { display: flex; align-items: flex-end; gap: 4px; height: 140px; margin-top: 8px; }
-  .chart div { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+  .chart > div:not(.gline) { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
   .chart i { width: 100%; background: var(--accent); border-radius: 4px 4px 2px 2px; min-height: 2px; }
   .chart i.over { background: var(--danger); }
-  .chart span { font-size: 10px; color: var(--hint); margin-top: 4px; }
+  .chart span { font-size: 10px; color: var(--hint); height: 16px; line-height: 16px; }
   .goal-line { position: relative; }
   label { display: block; color: var(--hint); font-size: 13px; margin: 12px 0 4px; }
   input, select { width: 100%; font: inherit; color: var(--text); background: var(--bg2);
@@ -80,12 +107,26 @@
 <section id="day">
   <div class="card">
     <div class="daynav"><button id="prev">‹</button><b id="date"></b><button id="next">›</button></div>
-    <div class="big" id="total"></div>
-    <div class="bar" id="goalbar" hidden><i></i></div>
-    <div class="macros">
-      <div><span>Белки</span><b id="p"></b></div>
-      <div><span>Жиры</span><b id="f"></b></div>
-      <div><span>Углеводы</span><b id="c"></b></div>
+    <div id="nogoal">
+      <div class="big" id="total"></div>
+      <div class="macros">
+        <div><span>Белки</span><b id="p"></b></div>
+        <div><span>Жиры</span><b id="f"></b></div>
+        <div><span>Углеводы</span><b id="c"></b></div>
+      </div>
+    </div>
+    <div id="withgoal" hidden>
+      <div class="ringwrap">
+        <div class="ring">
+          <svg width="132" height="132" viewBox="0 0 132 132">
+            <circle class="track" cx="66" cy="66" r="56"/>
+            <circle class="val" id="ringval" cx="66" cy="66" r="56"/>
+          </svg>
+          <div class="mid"><b id="rk"></b><span id="rg"></span></div>
+        </div>
+        <div class="left"><b id="leftk"></b><span id="leftl"></span></div>
+      </div>
+      <div id="mrows"></div>
     </div>
   </div>
   <div class="card" id="meals"></div>
@@ -111,8 +152,20 @@
   </div>
   <div class="card">
     <b>Цель на день</b>
-    <label>ккал (0 — без цели)</label>
+    <label>Калории (0 — без цели)</label>
     <input id="goal" type="number" inputmode="numeric" min="0" max="10000">
+    <label>Разбить на БЖУ</label>
+    <div class="presets">
+      <button data-split="35,30,35">Сушка</button>
+      <button data-split="30,30,40">Баланс</button>
+      <button data-split="25,25,50">Набор</button>
+    </div>
+    <div class="row">
+      <div><label><span class="dot c-p"></span>Белки, г</label><input id="gp" type="number" inputmode="numeric"></div>
+      <div><label><span class="dot c-f"></span>Жиры, г</label><input id="gf" type="number" inputmode="numeric"></div>
+      <div><label><span class="dot c-c"></span>Углев., г</label><input id="gc" type="number" inputmode="numeric"></div>
+    </div>
+    <div class="note" id="macrocheck"></div>
     <button class="btn" id="savegoal">Сохранить</button>
   </div>
   <div class="card">
@@ -184,16 +237,34 @@ async function loadDay() {
   meals = data.meals;
   const sum = (k) => meals.reduce((a, m) => a + m[k], 0);
   const kcal = sum('kcal'), goal = me.goal_kcal;
-  $('total').innerHTML = goal ? `${r0(kcal)} <small>/ ${goal} ккал</small>` : `${r0(kcal)} <small>ккал</small>`;
-  $('goalbar').hidden = !goal;
-  if (goal) {
-    const i = $('goalbar').firstElementChild;
-    i.style.width = Math.min(100, kcal / goal * 100) + '%';
-    i.className = kcal > goal ? 'over' : '';
+  $('nogoal').hidden = !!goal; $('withgoal').hidden = !goal;
+  if (!goal) {
+    $('total').innerHTML = `${r0(kcal)} <small>ккал</small>`;
+    $('p').textContent = r0(sum('protein')) + ' г';
+    $('f').textContent = r0(sum('fat')) + ' г';
+    $('c').textContent = r0(sum('carbs')) + ' г';
+  } else {
+    const C = 2 * Math.PI * 56, ring = $('ringval');
+    ring.style.strokeDasharray = C;
+    ring.style.strokeDashoffset = C * (1 - Math.min(1, kcal / goal));
+    ring.classList.toggle('over', kcal > goal);
+    $('rk').textContent = r0(kcal);
+    $('rg').textContent = 'из ' + goal + ' ккал';
+    const left = goal - kcal;
+    $('leftk').textContent = (left >= 0 ? r0(left) : '+' + r0(-left)) + ' ккал';
+    $('leftk').className = left < 0 ? 'over' : '';
+    $('leftl').textContent = left >= 0 ? 'осталось на сегодня' : 'сверх цели';
+    const rows = [['protein', 'Белки', 'c-p', me.goal_protein], ['fat', 'Жиры', 'c-f', me.goal_fat],
+                  ['carbs', 'Углеводы', 'c-c', me.goal_carbs]];
+    $('mrows').innerHTML = rows.map(([k, name, cls, g]) => {
+      const v = sum(k);
+      const pct = g ? Math.min(100, v / g * 100) : 0;
+      const over = g && v > g ? `<em>+${r0(v - g)}</em>` : '';
+      return `<div class="mrow"><div class="top"><div><span class="dot ${cls}"></span>${name}</div>
+        <div>${r0(v)}${g ? ' <span>/ ' + g + ' г</span>' : ' <span>г</span>'}${over}</div></div>
+        ${g ? `<div class="mbar"><i class="${cls}" style="width:${pct}%"></i></div>` : ''}</div>`;
+    }).join('');
   }
-  $('p').textContent = r0(sum('protein')) + ' г';
-  $('f').textContent = r0(sum('fat')) + ' г';
-  $('c').textContent = r0(sum('carbs')) + ' г';
   $('meals').innerHTML = meals.length ? meals.map((m, i) => `
     <div class="meal" data-i="${i}">
       <div><div>${esc(m.title)}</div><div class="t">${m.eaten_at.slice(11, 16)} · Б ${r0(m.protein)} Ж ${r0(m.fat)} У ${r0(m.carbs)}</div></div>
@@ -206,8 +277,10 @@ async function loadWeek() {
   const goal = me.goal_kcal;
   const max = Math.max(goal || 0, ...days.map((d) => d.kcal), 1);
   $('chart').innerHTML = days.map((d) => `
-    <div><i class="${goal && d.kcal > goal ? 'over' : ''}" style="height:${d.kcal / max * 100}%"></i>
+    <div><i class="${goal && d.kcal > goal ? 'over' : ''}" style="height:${d.kcal / max * 120}px"></i>
     <span>${Number(d.date.slice(8))}</span></div>`).join('');
+  if (goal) $('chart').insertAdjacentHTML('beforeend',
+    `<div class="gline" style="bottom:${16 + goal / max * 120}px"></div>`);
   const filled = days.filter((d) => d.kcal > 0);
   $('avg').textContent = filled.length
     ? `В среднем ${r0(filled.reduce((a, d) => a + d.kcal, 0) / filled.length)} ккал в день (дней с записями: ${filled.length})`
@@ -225,6 +298,8 @@ function renderSettings() {
   if (!me.has_api_key) $('modenote').textContent += ' На сервере нет API-ключа, поэтому только MCP.';
   $('pending').textContent = me.pending ? `Ждут подсчёта: ${me.pending}` : '';
   $('goal').value = me.goal_kcal || '';
+  $('gp').value = me.goal_protein || ''; $('gf').value = me.goal_fat || ''; $('gc').value = me.goal_carbs || '';
+  macroCheck();
   $('mcpurl').textContent = me.mcp_url || 'PUBLIC_URL не задан на сервере';
   $('srv').textContent = me.server_url || '—';
   $('tok').textContent = me.sync_token;
@@ -244,8 +319,26 @@ document.querySelectorAll('[data-mode]').forEach((b) => b.onclick = async () => 
   me = await api('/settings', { method: 'POST', body: JSON.stringify({ mode: b.dataset.mode }) });
   renderSettings();
 });
+function macroCheck() {
+  const p = +$('gp').value || 0, f = +$('gf').value || 0, c = +$('gc').value || 0;
+  const k = p * 4 + f * 9 + c * 4;
+  $('macrocheck').textContent = k ? `Б×4 + Ж×9 + У×4 = ${r0(k)} ккал` : '';
+}
+['gp', 'gf', 'gc'].forEach((id) => $(id).oninput = () => {
+  macroCheck(); document.querySelectorAll('[data-split]').forEach((b) => b.classList.remove('on'));
+});
+document.querySelectorAll('[data-split]').forEach((b) => b.onclick = () => {
+  const k = +$('goal').value;
+  if (!k) { tg.showAlert('Сначала укажи калории'); return; }
+  const [p, f, c] = b.dataset.split.split(',').map(Number);
+  $('gp').value = r0(k * p / 100 / 4); $('gf').value = r0(k * f / 100 / 9); $('gc').value = r0(k * c / 100 / 4);
+  document.querySelectorAll('[data-split]').forEach((x) => x.classList.toggle('on', x === b));
+  macroCheck(); tg.HapticFeedback.selectionChanged();
+});
 $('savegoal').onclick = async () => {
-  me = await api('/settings', { method: 'POST', body: JSON.stringify({ goal_kcal: Number($('goal').value || 0) }) });
+  me = await api('/settings', { method: 'POST', body: JSON.stringify({
+    goal_kcal: Number($('goal').value || 0), goal_protein: Number($('gp').value || 0),
+    goal_fat: Number($('gf').value || 0), goal_carbs: Number($('gc').value || 0) }) });
   renderSettings(); tg.HapticFeedback.notificationOccurred('success');
 };
 document.querySelectorAll('.copy').forEach((el) => el.onclick = () => {

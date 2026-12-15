@@ -162,7 +162,8 @@ def build() -> MCPServer:
                 "meal_type": r["meal_type"], "kcal": r["kcal"], "protein": r["protein"],
                 "fat": r["fat"], "carbs": r["carbs"], "items": json.loads(r["items"]),
             })
-        return {"goal_kcal": u["goal_kcal"], "days": days}
+        goals = {k: u[f"goal_{k}"] for k in ("kcal", "protein", "fat", "carbs")}
+        return {"goals": goals, "days": days}
 
     @mcp.tool()
     def delete_meal(meal_id: int, ctx: Context) -> str:

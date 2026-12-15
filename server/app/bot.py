@@ -169,9 +169,7 @@ async def today(m: Message) -> None:
         return
     lines = [f"{r['eaten_at'][11:16]} {html.escape(r['title'])} — {fmt(r['kcal'])} ккал"
              for r in rows]
-    tot = {k: sum(r[k] for r in rows) for k in ("protein", "fat", "carbs")}
-    lines += ["", service.total_line(m.from_user.id),
-              f"Б {fmt(tot['protein'])} · Ж {fmt(tot['fat'])} · У {fmt(tot['carbs'])}"]
+    lines += ["", service.total_line(m.from_user.id)]
     await m.answer("\n".join(lines))
 
 

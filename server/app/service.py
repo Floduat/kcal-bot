@@ -36,11 +36,19 @@ def day_total(user_id: int) -> float:
 
 
 def total_line(user_id: int) -> str:
-    total = day_total(user_id)
-    goal = db.user(user_id)["goal_kcal"]
+    rows = db.meals_between(user_id, *day_bounds())
+    u = db.user(user_id)
+    tot = {k: sum(r[k] for r in rows) for k in ("kcal", "protein", "fat", "carbs")}
+    goal = u["goal_kcal"]
     if goal:
-        return f"За сегодня: <b>{fmt(total)} / {goal} ккал</b> (осталось {fmt(goal - total)})"
-    return f"За сегодня: <b>{fmt(total)} ккал</b>"
+        line = f"За сегодня: <b>{fmt(tot['kcal'])} / {goal} ккал</b> (осталось {fmt(goal - tot['kcal'])})"
+    else:
+        line = f"За сегодня: <b>{fmt(tot['kcal'])} ккал</b>"
+    macros = []
+    for k, letter in (("protein", "Б"), ("fat", "Ж"), ("carbs", "У")):
+        g = u[f"goal_{k}"]
+        macros.append(f"{letter} {fmt(tot[k])}" + (f"/{g}" if g else ""))
+    return line + "\n" + " · ".join(macros)
 
 
 def render(meal: analyzer.Meal, user_id: int) -> str:

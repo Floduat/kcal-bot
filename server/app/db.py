@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS users (
     user_id     INTEGER PRIMARY KEY,
     mode        TEXT NOT NULL,           -- 'api' or 'mcp'
     goal_kcal   INTEGER NOT NULL DEFAULT 0,
+    goal_protein INTEGER NOT NULL DEFAULT 0,
+    goal_fat    INTEGER NOT NULL DEFAULT 0,
+    goal_carbs  INTEGER NOT NULL DEFAULT 0,
     mcp_token   TEXT NOT NULL UNIQUE,
     sync_token  TEXT NOT NULL UNIQUE     -- for the Android bridge
 );
@@ -67,6 +70,10 @@ def conn() -> sqlite3.Connection:
         )
         _conn.row_factory = sqlite3.Row
         _conn.executescript(SCHEMA)
+        cols = {r["name"] for r in _conn.execute("PRAGMA table_info(users)")}
+        for col in ("goal_protein", "goal_fat", "goal_carbs"):
+            if col not in cols:
+                _conn.execute(f"ALTER TABLE users ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
     return _conn
 
 
@@ -171,7 +178,8 @@ def user_by_token(token: str, kind: str = "mcp") -> sqlite3.Row | None:
 
 
 def set_user(user_id: int, **fields) -> None:
-    allowed = {"mode", "goal_kcal", "mcp_token", "sync_token"}
+    allowed = {"mode", "goal_kcal", "goal_protein", "goal_fat", "goal_carbs",
+               "mcp_token", "sync_token"}
     sets = {k: v for k, v in fields.items() if k in allowed}
     if not sets:
         return
