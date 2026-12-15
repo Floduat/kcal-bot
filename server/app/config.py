@@ -20,7 +20,10 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("CLAUDE_EFFORT", "medium")
-WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
+# Local speech recognition (tinyasr): model id and languages to expect
+ASR_MODEL = os.environ.get("ASR_MODEL", "en-ru-uk")
+ASR_LANGUAGES = [x.strip() for x in os.environ.get("ASR_LANGUAGES", "").split(",") if x.strip()]
+ASR_THREADS = int(os.environ.get("ASR_THREADS", "2"))
 # GitHub repo whose latest release carries the Android bridge APK (/apk)
 APK_REPO = os.environ.get("APK_REPO", "Floduat/kcal-bot")
 TZ = ZoneInfo(os.environ.get("TZ", "Europe/Warsaw"))

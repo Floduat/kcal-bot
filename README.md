@@ -23,7 +23,7 @@ Health Connect is an on-device Android API, so a server cannot write to it direc
 
 ### Features
 
-- Photos, albums, text, voice messages, videos and video notes. Voice is transcribed locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper); for video, a few frames and the audio track are used.
+- Photos, albums, text, voice messages, videos and video notes. Voice is transcribed locally with [tinyasr](https://github.com/dkaraush/tinyasr) (small Zipformer models, ~35 MB); for video, a few frames and the audio track are used.
 - Reply to a result to correct it ("it was 300 g, not 200").
 - "I had this for lunch" or "yesterday evening" sets the right time.
 - `/today` shows today's meals and totals.
@@ -49,7 +49,7 @@ cp .env.example .env    # fill in BOT_TOKEN, ALLOWED_USERS, PUBLIC_URL, optional
 docker compose up -d --build
 ```
 
-Point your public address at `127.0.0.1:8080`. The Whisper model (~500 MB for `small`) is downloaded to `./data/whisper` on the first voice message.
+Point your public address at `127.0.0.1:8080`. The speech model (~35 MB) is downloaded to `./data/cache` on the first voice message.
 
 | Variable | |
 |---|---|
@@ -59,7 +59,8 @@ Point your public address at `127.0.0.1:8080`. The Whisper model (~500 MB for `s
 | `ANTHROPIC_API_KEY` | Optional. Without it, only MCP mode is available. |
 | `CLAUDE_MODEL` | Default `claude-opus-5-5`. |
 | `CLAUDE_EFFORT` | `low` / `medium` / `high`. Default `medium`. |
-| `WHISPER_MODEL` | `tiny` / `base` / `small` / `medium`. Default `small`. |
+| `ASR_MODEL` | tinyasr model id. Default `en-ru-uk`. |
+| `ASR_LANGUAGES` | Comma-separated language codes to expect, e.g. `ru`. Empty means detect. |
 | `TZ` | Timezone for "today". Default `Europe/Warsaw`. |
 
 Data lives in `./data` (SQLite and queued media).
@@ -102,7 +103,7 @@ server/app/
   main.py        FastAPI app: starts the bot, sync API, MCP and the Web App
   bot.py         Telegram handlers (aiogram)
   analyzer.py    Claude call and structured output
-  media.py       Whisper transcription, video frames (ffmpeg)
+  media.py       speech-to-text (tinyasr), video frames (ffmpeg)
   barcode.py     Barcode decoding (zxing-cpp) and Open Food Facts lookup
   scheduler.py   Summaries and reminders
   mcp_server.py  MCP tools
@@ -120,3 +121,5 @@ android/         Health Connect bridge (Kotlin)
 ## License
 
 [MIT](LICENSE)
+
+Note: tinyasr and its models are GPL-3.0-or-later. The bot's own code is MIT; a build that bundles tinyasr is covered by the GPL as a whole.

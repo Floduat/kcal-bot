@@ -69,7 +69,11 @@ async def collect(bot: Bot, messages: list[Message]):
                 said = await media.transcribe(path)
             finally:
                 os.remove(path)
-            texts.append(f"Голосовое (расшифровка): {said}")
+            if said:
+                texts.append(f"Голосовое (расшифровка): {said}")
+            else:
+                log.warning("empty transcript for voice message")
+                texts.append("Голосовое не удалось расшифровать.")
             kinds.append("голосовое")
         elif m.video or m.video_note or m.animation:
             path = await _download(bot, (m.video or m.video_note or m.animation).file_id, ".mp4")

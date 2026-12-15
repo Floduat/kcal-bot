@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-ENV DATA_DIR=/data PORT=8080 PYTHONUNBUFFERED=1
+ENV DATA_DIR=/data PORT=8080 PYTHONUNBUFFERED=1 XDG_CACHE_HOME=/data/cache
 VOLUME /data
 EXPOSE 8080
 CMD ["python", "-m", "app.main"]

@@ -3,7 +3,7 @@ aiogram==3.34.0
 fastapi==0.168.1
 uvicorn==0.57.0
 pydantic>=2.10
-faster-whisper==1.2.1
+tinyasr==0.1.0
 zxing-cpp==3.2.2
 pillow==13.0.0
 mcp==2.3.0

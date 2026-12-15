@@ -8,26 +8,30 @@ import tempfile
 
 from . import config
 
-_whisper = None
+_asr = None
 
 
 def _model():
-    global _whisper
-    if _whisper is None:
-        from faster_whisper import WhisperModel
+    global _asr
+    if _asr is None:
+        import tinyasr
 
-        _whisper = WhisperModel(
-            config.WHISPER_MODEL,
-            device="cpu",
-            compute_type="int8",
-            download_root=os.path.join(config.DATA_DIR, "whisper"),
-        )
-    return _whisper
+        _asr = tinyasr.Model(config.ASR_MODEL, threads=config.ASR_THREADS)
+    return _asr
 
 
 def _transcribe(path: str) -> str:
-    segments, _ = _model().transcribe(path, vad_filter=True, beam_size=1)
-    return " ".join(s.text.strip() for s in segments).strip()
+    # Decode anything Telegram sends (ogg/opus, mp4, ...) to 16 kHz mono first.
+    fd, wav = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", wav],
+            check=True,
+        )
+        return _model().transcribe(wav, language=config.ASR_LANGUAGES or None).text.strip()
+    finally:
+        os.remove(wav)
 
 
 async def transcribe(path: str) -> str:
