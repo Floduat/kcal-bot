@@ -547,6 +547,12 @@ async def delete(cb: CallbackQuery) -> None:
     await cb.answer("Удалил")
 
 
+@router.message(F.text.startswith("/"))
+async def unknown_command(m: Message) -> None:
+    """Anything that looks like a command is never logged as food."""
+    await m.answer("Не знаю такой команды. Список: /start")
+
+
 @router.message(F.media_group_id)
 async def album(m: Message, bot: Bot) -> None:
     gid = m.media_group_id
