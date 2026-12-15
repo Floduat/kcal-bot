@@ -21,6 +21,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         return try {
             val status = syncOnce(applicationContext)
             Prefs(applicationContext).lastStatus = "$time — $status"
+            updateWidgets(applicationContext)
             Result.success()
         } catch (e: Exception) {
             Prefs(applicationContext).lastStatus = "$time — ошибка: ${e.message}"

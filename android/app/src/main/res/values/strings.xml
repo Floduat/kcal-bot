@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">kcal bridge</string>
+    <string name="widget_small">Калории</string>
+    <string name="widget_wide">Калории и БЖУ</string>
+    <string name="widget_small_desc">Сколько съедено и сколько осталось</string>
+    <string name="widget_wide_desc">Калории, белки, жиры, углеводы и последний приём пищи</string>
 </resources>

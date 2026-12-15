@@ -8,6 +8,8 @@ import androidx.health.connect.client.records.MealType
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.Record
@@ -56,14 +58,23 @@ class Prefs(context: Context) {
     var lastStatus: String
         get() = p.getString("status", "ещё не синхронизировалось") ?: ""
         set(v) = p.edit().putString("status", v).apply()
+    var summary: String
+        get() = p.getString("summary", "") ?: ""
+        set(v) = p.edit().putString("summary", v).apply()
 }
 
-private fun mealType(s: String): Int = when (s) {
+/** Samsung Health files food by meal, so an unknown type is guessed from the time of day. */
+private fun mealType(s: String, hour: Int): Int = when (s) {
     "breakfast" -> MealType.MEAL_TYPE_BREAKFAST
     "lunch" -> MealType.MEAL_TYPE_LUNCH
     "dinner" -> MealType.MEAL_TYPE_DINNER
     "snack" -> MealType.MEAL_TYPE_SNACK
-    else -> MealType.MEAL_TYPE_UNKNOWN
+    else -> when (hour) {
+        in 5..10 -> MealType.MEAL_TYPE_BREAKFAST
+        in 11..15 -> MealType.MEAL_TYPE_LUNCH
+        in 17..21 -> MealType.MEAL_TYPE_DINNER
+        else -> MealType.MEAL_TYPE_SNACK
+    }
 }
 
 private fun toRecord(m: JSONObject): NutritionRecord {
@@ -75,7 +86,7 @@ private fun toRecord(m: JSONObject): NutritionRecord {
         endTime = start.plusSeconds(60),
         endZoneOffset = at.offset,
         name = m.getString("title"),
-        mealType = mealType(m.getString("meal_type")),
+        mealType = mealType(m.getString("meal_type"), at.hour),
         energy = Energy.kilocalories(m.getDouble("kcal")),
         protein = Mass.grams(m.getDouble("protein")),
         totalFat = Mass.grams(m.getDouble("fat")),
@@ -166,6 +177,39 @@ private suspend fun pushActivity(hc: HealthConnectClient, prefs: Prefs): Int? {
     return days.length()
 }
 
+/** How many of today's nutrition records in Health Connect were written by this app. */
+suspend fun todayRecordsInHealthConnect(context: Context): Int? {
+    if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return null
+    val hc = HealthConnectClient.getOrCreate(context)
+    if (HealthPermission.getReadPermission(NutritionRecord::class) !in
+        hc.permissionController.getGrantedPermissions()) return null
+    val start = LocalDate.now().atStartOfDay()
+    val res = hc.readRecords(
+        ReadRecordsRequest(
+            recordType = NutritionRecord::class,
+            timeRangeFilter = TimeRangeFilter.between(start, start.plusDays(1)),
+            dataOriginFilter = setOf(DataOrigin(context.packageName)),
+        )
+    )
+    return res.records.size
+}
+
+/** Deletes this app's meals from Health Connect (last 365 days) and writes them again,
+ *  so that readers like Samsung Health see them as fresh records. */
+suspend fun rewriteAll(context: Context): String {
+    if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE)
+        return "Health Connect недоступен"
+    val hc = HealthConnectClient.getOrCreate(context)
+    val now = java.time.Instant.now()
+    // apps can only delete their own records, so this never touches other apps' data
+    hc.deleteRecords(
+        NutritionRecord::class,
+        TimeRangeFilter.between(now.minus(java.time.Duration.ofDays(365)), now.plus(java.time.Duration.ofDays(1))),
+    )
+    Prefs(context).cursor = 0
+    return syncOnce(context)
+}
+
 /** Pulls changes from the server and applies them to Health Connect. Returns a status line. */
 suspend fun syncOnce(context: Context): String {
     val prefs = Prefs(context)
@@ -210,5 +254,10 @@ suspend fun syncOnce(context: Context): String {
     }
     val act = try { pushActivity(hc, prefs) } catch (e: Exception) { null }
     val actText = if (act != null) ", активность за $act дн." else ""
+    try {
+        withContext(Dispatchers.IO) { fetchSummary(context) }
+    } catch (e: Exception) {
+        // the diary on screen is a nice-to-have; Health Connect is already written
+    }
     return "ок: записано $written, удалено $deleted$actText"
 }

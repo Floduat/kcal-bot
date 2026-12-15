@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -14,7 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount
 
 from . import bot as tg
-from . import config, db, mcp_server, scheduler, webapp
+from . import config, db, mcp_server, scheduler, service, webapp
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("main")
@@ -107,6 +108,34 @@ def changes(since: int = 0, uid: int = Depends(sync_user)) -> dict:
     seqs = [r["seq"] for r in rows] + [w["seq"] for w in wrows]
     cursor = max(seqs) if seqs else since
     return {"cursor": cursor, "meals": out, "weights": weights, "more": more}
+
+
+@app.get("/api/summary")
+def summary(uid: int = Depends(sync_user)) -> dict:
+    """Everything the phone app and its widgets show: today, the last 7 days, weight."""
+    u = db.user(uid)
+    start, end = service.day_bounds()
+    rows = db.meals_between(uid, start, end)
+    tot = service.day_totals(uid)
+    week_start = start - timedelta(days=6)
+    week = {(week_start + timedelta(days=i)).date().isoformat(): 0.0 for i in range(7)}
+    for r in db.meals_between(uid, week_start, end):
+        week[r["eaten_at"][:10]] = week.get(r["eaten_at"][:10], 0) + r["kcal"]
+    ws = db.weights(uid, start - timedelta(days=90))
+    a = db.activity(uid, start.date().isoformat())
+    return {
+        "date": start.date().isoformat(),
+        "updated_at": db.now().isoformat(),
+        "totals": {k: round(v, 1) for k, v in tot.items()},
+        "goals": {"kcal": service.effective_goal(uid), "protein": u["goal_protein"],
+                  "fat": u["goal_fat"], "carbs": u["goal_carbs"]},
+        "meals": [{"id": r["id"], "time": r["eaten_at"][11:16], "title": r["title"],
+                   "meal_type": r["meal_type"], "kcal": r["kcal"], "protein": r["protein"],
+                   "fat": r["fat"], "carbs": r["carbs"]} for r in rows],
+        "week": [{"date": k, "kcal": round(v)} for k, v in week.items()],
+        "weights": [{"date": w["measured_at"][:10], "kg": w["kg"]} for w in ws],
+        "activity": {"steps": a["steps"], "active_kcal": round(a["active_kcal"])} if a else None,
+    }
 
 
 class ActivityDay(BaseModel):
