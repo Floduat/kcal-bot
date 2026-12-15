@@ -499,6 +499,16 @@ async def anything(m: Message, bot: Bot) -> None:
     await handle(bot, [m])
 
 
+stranger = Router()
+
+
+@stranger.message()
+async def unknown_user(m: Message) -> None:
+    log.info("message from user %s not in ALLOWED_USERS", m.from_user.id)
+    await m.answer(f"Этот бот приватный. Твой Telegram id: <code>{m.from_user.id}</code>\n"
+                   "Владелец может добавить его в ALLOWED_USERS.")
+
+
 def build() -> tuple[Bot, Dispatcher]:
     from aiogram.client.default import DefaultBotProperties
 
@@ -506,6 +516,7 @@ def build() -> tuple[Bot, Dispatcher]:
     service.BOT = bot
     dp = Dispatcher()
     dp.include_router(router)
+    dp.include_router(stranger)
     return bot, dp
 
 
