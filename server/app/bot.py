@@ -247,6 +247,16 @@ async def mcp_reset(m: Message) -> None:
     await mcp_link(m)
 
 
+@router.message(Command("phone_reset"))
+async def phone_reset(m: Message) -> None:
+    import secrets
+
+    db.user(m.from_user.id)
+    db.set_user(m.from_user.id, sync_token=secrets.token_urlsafe(24))
+    await m.answer("Старый токен телефона больше не работает. Новый ниже, впиши его в приложение.")
+    await phone(m)
+
+
 @router.message(Command("phone"))
 async def phone(m: Message) -> None:
     u = db.user(m.from_user.id)
@@ -254,7 +264,8 @@ async def phone(m: Message) -> None:
         "Настройки для приложения kcal bridge на телефоне:\n\n"
         f"Сервер: <code>{config.PUBLIC_URL or '(PUBLIC_URL не задан)'}</code>\n"
         f"Токен: <code>{u['sync_token']}</code>\n\n"
-        "Самого приложения нет? Жми /apk"
+        "Самого приложения нет? Жми /apk\n"
+        "Токен утёк? /phone_reset выдаст новый"
     )
 
 
