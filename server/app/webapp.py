@@ -135,3 +135,34 @@ def settings(body: Settings, uid: int = Depends(tg_user)) -> dict:
         if v is not None:
             db.set_user(uid, **{k: max(0, min(v, cap))})
     return me(uid)
+
+
+@router.get("/weights")
+def weights(days: int = 90, uid: int = Depends(tg_user)) -> dict:
+    days = max(7, min(days, 730))
+    rows = db.weights(uid, db.now() - timedelta(days=days))
+    return {"weights": [{"id": r["id"], "measured_at": r["measured_at"], "kg": r["kg"]}
+                        for r in rows]}
+
+
+class WeightIn(BaseModel):
+    kg: float
+    measured_at: str | None = None
+
+
+@router.post("/weights")
+def add_weight(body: WeightIn, uid: int = Depends(tg_user)) -> dict:
+    if not 25 <= body.kg <= 350:
+        raise HTTPException(400, "weight out of range")
+    at = datetime.fromisoformat(body.measured_at).astimezone(config.TZ) if body.measured_at else None
+    wid = db.add_weight(uid, round(body.kg, 2), at)
+    return {"id": wid}
+
+
+@router.delete("/weights/{wid}")
+def remove_weight(wid: int, uid: int = Depends(tg_user)) -> dict:
+    r = db.get_weight(wid)
+    if not r or r["deleted"] or r["user_id"] != uid:
+        raise HTTPException(404, "not found")
+    db.delete_weight(wid)
+    return {"ok": True}

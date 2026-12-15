@@ -26,7 +26,7 @@ INSTRUCTIONS = """Дневник питания из Telegram-бота. Поль
 4. save_meal(entry_id=..., ...) — бот покажет результат пользователю, а запись уйдёт в Health Connect.
 Если в записи нет еды, вызови dismiss_pending.
 
-Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.
+Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.\nВес: log_weight и get_weights. Дневник: get_diary.
 Названия по-русски, коротко."""
 
 
@@ -174,6 +174,22 @@ def build() -> MCPServer:
             raise ValueError("нет такой записи")
         db.delete_meal(meal_id)
         return "ok"
+
+    @mcp.tool()
+    def log_weight(ctx: Context, kg: float, days_ago: int = 0) -> dict:
+        """Записать вес в кг (уйдёт и в Health Connect)."""
+        u = _user(ctx)
+        if not 25 <= kg <= 350:
+            raise ValueError("странный вес")
+        wid = db.add_weight(u["user_id"], round(kg, 2), db.now() - timedelta(days=max(0, days_ago)))
+        return {"weight_id": wid}
+
+    @mcp.tool()
+    def get_weights(ctx: Context, days: int = 90) -> list[dict]:
+        """История веса за последние N дней."""
+        u = _user(ctx)
+        return [{"weight_id": r["id"], "measured_at": r["measured_at"], "kg": r["kg"]}
+                for r in db.weights(u["user_id"], db.now() - timedelta(days=days))]
 
     return mcp
 

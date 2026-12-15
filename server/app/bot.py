@@ -3,6 +3,7 @@ import html
 import json
 import logging
 import os
+import re
 import tempfile
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -154,6 +155,7 @@ async def start(m: Message) -> None:
         "Кидай что съел: фото, текст, голосовое, видео или кружок. Посчитаю калории и БЖУ, "
         "а приложение-мост отправит их в Health Connect.\n\n"
         "Ответь на мой расчёт, чтобы поправить (\"там 300 г, а не 200\").\n\n"
+        "Вес записывается просто числом: <code>82.4</code>.\n\n"
         "/today — что съедено сегодня\n"
         "/mode — кто считает: бот через API или Claude через MCP\n"
         "/mcp — ссылка для подключения к Claude\n"
@@ -231,6 +233,54 @@ async def phone(m: Message) -> None:
     )
 
 
+WEIGHT_RE = re.compile(r"^\s*(?:/weight|вес|weight)?\s*:?\s*(\d{2,3}(?:[.,]\d{1,2})?)\s*(?:кг|kg)?\s*$",
+                       re.IGNORECASE)
+
+
+def parse_weight(text: str | None) -> float | None:
+    if not text:
+        return None
+    m = WEIGHT_RE.match(text)
+    if not m:
+        return None
+    kg = float(m.group(1).replace(",", "."))
+    return kg if 25 <= kg <= 350 else None
+
+
+@router.message(Command("weight"))
+async def weight_cmd(m: Message) -> None:
+    kg = parse_weight(m.text)
+    if kg is None:
+        rows = db.weights(m.from_user.id)
+        last = f"Последний: {rows[-1]['kg']:.1f} кг.\n" if rows else ""
+        await m.answer(last + "Чтобы записать вес, просто пришли число, например <code>82.4</code>.")
+        return
+    await save_weight(m, kg)
+
+
+async def save_weight(m: Message, kg: float) -> None:
+    wid = db.add_weight(m.from_user.id, kg)
+    msg = await m.reply(service.weight_text(m.from_user.id, kg), reply_markup=service.weight_kb(wid))
+    db.set_weight_msg(wid, msg.message_id)
+
+
+@router.message(~F.reply_to_message, F.text.func(lambda t: parse_weight(t) is not None))
+async def weight_plain(m: Message) -> None:
+    await save_weight(m, parse_weight(m.text))
+
+
+@router.callback_query(F.data.startswith("delw:"))
+async def delete_weight(cb: CallbackQuery) -> None:
+    wid = int(cb.data.split(":", 1)[1])
+    row = db.get_weight(wid)
+    if not row or row["deleted"] or row["user_id"] != cb.from_user.id:
+        await cb.answer("Уже удалено")
+        return
+    db.delete_weight(wid)
+    await cb.message.edit_text(f"🗑 <s>{row['kg']:.1f} кг</s>")
+    await cb.answer("Удалил")
+
+
 @router.callback_query(F.data.startswith("del:"))
 async def delete(cb: CallbackQuery) -> None:
     meal_id = int(cb.data.split(":", 1)[1])
@@ -275,6 +325,7 @@ async def setup_menu(bot: Bot) -> None:
 
     await bot.set_my_commands([
         BotCommand(command="today", description="Что съедено сегодня"),
+        BotCommand(command="weight", description="Записать вес"),
         BotCommand(command="mode", description="Кто считает: API или MCP"),
         BotCommand(command="mcp", description="Ссылка для Claude"),
         BotCommand(command="phone", description="Настройки приложения на телефоне"),

@@ -47,6 +47,17 @@ CREATE TABLE IF NOT EXISTS users (
     mcp_token   TEXT NOT NULL UNIQUE,
     sync_token  TEXT NOT NULL UNIQUE     -- for the Android bridge
 );
+CREATE TABLE IF NOT EXISTS weights (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL,
+    measured_at TEXT NOT NULL,           -- ISO8601 with offset
+    kg          REAL NOT NULL,
+    bot_msg_id  INTEGER,
+    version     INTEGER NOT NULL DEFAULT 1,
+    deleted     INTEGER NOT NULL DEFAULT 0,
+    seq         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS weights_seq ON weights(seq);
 -- Food waiting for Claude in MCP mode
 CREATE TABLE IF NOT EXISTS pending (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -248,3 +259,47 @@ def edit_meal_fields(meal_id: int, **fields) -> None:
             "WHERE id=?",
             (*sets.values(), _next_seq(c), meal_id),
         )
+
+
+# --- weight -------------------------------------------------------------------
+
+def add_weight(user_id: int, kg: float, at: datetime | None = None) -> int:
+    with _lock, conn() as c:
+        cur = c.execute(
+            "INSERT INTO weights(user_id, measured_at, kg, seq) VALUES(?,?,?,?)",
+            (user_id, (at or now()).isoformat(), kg, _next_seq(c)),
+        )
+        return cur.lastrowid
+
+
+def set_weight_msg(wid: int, msg_id: int) -> None:
+    with _lock, conn() as c:
+        c.execute("UPDATE weights SET bot_msg_id=? WHERE id=?", (msg_id, wid))
+
+
+def get_weight(wid: int) -> sqlite3.Row | None:
+    return conn().execute("SELECT * FROM weights WHERE id=?", (wid,)).fetchone()
+
+
+def delete_weight(wid: int) -> None:
+    with _lock, conn() as c:
+        c.execute(
+            "UPDATE weights SET deleted=1, version=version+1, seq=? WHERE id=?",
+            (_next_seq(c), wid),
+        )
+
+
+def weights(user_id: int, since: datetime | None = None) -> list[sqlite3.Row]:
+    q = "SELECT * FROM weights WHERE user_id=? AND deleted=0"
+    args: list = [user_id]
+    if since:
+        q += " AND measured_at >= ?"
+        args.append(since.isoformat())
+    return conn().execute(q + " ORDER BY measured_at", args).fetchall()
+
+
+def weight_changes_since(user_id: int, seq: int, limit: int = 500) -> list[sqlite3.Row]:
+    return conn().execute(
+        "SELECT * FROM weights WHERE user_id=? AND seq > ? ORDER BY seq LIMIT ?",
+        (user_id, seq, limit),
+    ).fetchall()

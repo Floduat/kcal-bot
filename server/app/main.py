@@ -79,8 +79,30 @@ def changes(since: int = 0, uid: int = Depends(sync_user)) -> dict:
         }
         for r in rows
     ]
-    cursor = rows[-1]["seq"] if rows else since
-    return {"cursor": cursor, "meals": out, "more": len(rows) == 500}
+    wrows = db.weight_changes_since(uid, since)
+    # A truncated list means more changes exist after its last seq: cut both lists
+    # there so the cursor never skips anything.
+    cut = [lst[-1]["seq"] for lst in (rows, wrows) if len(lst) == 500]
+    more = bool(cut)
+    if cut:
+        rows = [r for r in rows if r["seq"] <= min(cut)]
+        wrows = [w for w in wrows if w["seq"] <= min(cut)]
+        ids = {r["id"] for r in rows}
+        out = [o for o in out if o["id"] in ids]
+    weights = [
+        {
+            "id": w["id"],
+            "client_record_id": f"kcal-w-{w['id']}",
+            "version": w["version"],
+            "deleted": bool(w["deleted"]),
+            "measured_at": w["measured_at"],
+            "kg": w["kg"],
+        }
+        for w in wrows
+    ]
+    seqs = [r["seq"] for r in rows] + [w["seq"] for w in wrows]
+    cursor = max(seqs) if seqs else since
+    return {"cursor": cursor, "meals": out, "weights": weights, "more": more}
 
 
 app.mount("/app", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static"),

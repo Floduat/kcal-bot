@@ -5,6 +5,8 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.MealType
 import androidx.health.connect.client.records.NutritionRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
@@ -18,6 +20,7 @@ import java.time.OffsetDateTime
 val PERMISSIONS = setOf(
     HealthPermission.getWritePermission(NutritionRecord::class),
     HealthPermission.getReadPermission(NutritionRecord::class),
+    HealthPermission.getWritePermission(WeightRecord::class),
 )
 
 class Prefs(context: Context) {
@@ -65,6 +68,19 @@ private fun toRecord(m: JSONObject): NutritionRecord {
     )
 }
 
+private fun toWeight(w: JSONObject): WeightRecord {
+    val at = OffsetDateTime.parse(w.getString("measured_at"))
+    return WeightRecord(
+        time = at.toInstant(),
+        zoneOffset = at.offset,
+        weight = Mass.kilograms(w.getDouble("kg")),
+        metadata = Metadata.manualEntry(
+            clientRecordId = w.getString("client_record_id"),
+            clientRecordVersion = w.getLong("version"),
+        ),
+    )
+}
+
 private fun fetch(server: String, token: String, since: Long): JSONObject {
     val conn = URL("$server/api/changes?since=$since").openConnection() as HttpURLConnection
     conn.setRequestProperty("Authorization", "Bearer $token")
@@ -94,20 +110,30 @@ suspend fun syncOnce(context: Context): String {
     while (true) {
         val body = withContext(Dispatchers.IO) { fetch(prefs.server, prefs.token, prefs.cursor) }
         val meals = body.getJSONArray("meals")
-        val upserts = mutableListOf<NutritionRecord>()
+        val upserts = mutableListOf<Record>()
         val deletes = mutableListOf<String>()
+        val weightDeletes = mutableListOf<String>()
         for (i in 0 until meals.length()) {
             val m = meals.getJSONObject(i)
             if (m.getBoolean("deleted")) deletes += m.getString("client_record_id")
             else upserts += toRecord(m)
+        }
+        val weights = body.optJSONArray("weights")
+        if (weights != null) for (i in 0 until weights.length()) {
+            val w = weights.getJSONObject(i)
+            if (w.getBoolean("deleted")) weightDeletes += w.getString("client_record_id")
+            else upserts += toWeight(w)
         }
         // insertRecords with an existing clientRecordId and a higher version is an update
         if (upserts.isNotEmpty()) hc.insertRecords(upserts)
         if (deletes.isNotEmpty()) {
             hc.deleteRecords(NutritionRecord::class, emptyList(), deletes)
         }
+        if (weightDeletes.isNotEmpty()) {
+            hc.deleteRecords(WeightRecord::class, emptyList(), weightDeletes)
+        }
         written += upserts.size
-        deleted += deletes.size
+        deleted += deletes.size + weightDeletes.size
         prefs.cursor = body.getLong("cursor")
         if (!body.optBoolean("more", false)) break
     }

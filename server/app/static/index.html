@@ -55,6 +55,20 @@
   .presets button.on { background: var(--accent); color: var(--accent-text); }
   .chart { position: relative; }
   .gline { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--hint); opacity: .7; pointer-events: none; }
+  .tabs button { padding: 8px 4px; }
+  .wtop { display: flex; justify-content: space-between; align-items: flex-end; }
+  .wtop .big { margin-top: 0; }
+  .wdiffs { text-align: right; font-size: 13px; color: var(--hint); }
+  .wdiffs b { font-size: 15px; }
+  .wdiffs .down { color: #20b26b; } .wdiffs .up { color: var(--danger); }
+  .wchart { width: 100%; height: 170px; margin-top: 12px; overflow: visible; }
+  .wchart .area { fill: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .wchart .line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .wchart .grid { stroke: var(--sep); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .wchart text { fill: var(--hint); font-size: 10px; }
+  .wrow { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--sep); }
+  .wrow:last-child { border-bottom: 0; }
+  .wrow span { color: var(--hint); }
   .big { font-size: 34px; font-weight: 700; letter-spacing: -0.5px; margin-top: 10px; }
   .big small { font-size: 15px; color: var(--hint); font-weight: 500; }
   .bar { height: 8px; border-radius: 4px; background: var(--bg2); margin: 10px 0 12px; overflow: hidden; }
@@ -101,6 +115,7 @@
 <div class="tabs">
   <button data-tab="day" class="on">День</button>
   <button data-tab="week">История</button>
+  <button data-tab="weight">Вес</button>
   <button data-tab="settings">Настройки</button>
 </div>
 
@@ -138,6 +153,30 @@
     <div class="chart" id="chart"></div>
     <div class="note" id="avg"></div>
   </div>
+</section>
+
+<section id="weight" hidden>
+  <div class="card">
+    <div class="wtop">
+      <div><div class="big" id="wnow">—</div><div class="note" id="wwhen"></div></div>
+      <div class="wdiffs" id="wdiffs"></div>
+    </div>
+    <div class="seg" style="margin-top:14px" id="wrange">
+      <button data-days="30" class="on">Месяц</button>
+      <button data-days="90">3 мес</button>
+      <button data-days="365">Год</button>
+    </div>
+    <svg id="wchart" class="wchart" viewBox="0 0 340 170" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="card">
+    <b>Записать вес</b>
+    <div class="row" style="margin-top:10px">
+      <input id="wkg" type="number" inputmode="decimal" step="0.1" placeholder="82.4">
+      <button class="btn" id="wadd" style="margin-top:0;flex:0 0 120px">Записать</button>
+    </div>
+    <div class="note">Или просто отправь боту число.</div>
+  </div>
+  <div class="card" id="wlist"></div>
 </section>
 
 <section id="settings" hidden>
@@ -310,6 +349,7 @@ document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('section').forEach((s) => s.hidden = s.id !== b.dataset.tab);
   if (b.dataset.tab === 'week') loadWeek();
   if (b.dataset.tab === 'day') loadDay();
+  if (b.dataset.tab === 'weight') loadWeight();
   tg.HapticFeedback.selectionChanged();
 });
 $('prev').onclick = () => { cur = new Date(cur.getTime() - 864e5); loadDay(); };
@@ -373,7 +413,75 @@ $('e-del').onclick = () => tg.showConfirm('Удалить «' + editing.title + 
   $('sheetbg').style.display = 'none'; loadDay();
 });
 
-(async () => { me = await api('/me'); renderSettings(); loadDay(); })();
+let wdays = 30;
+const fmtKg = (v) => v.toFixed(1).replace('.', ',');
+function diffHtml(rows, days, label) {
+  if (rows.length < 2) return '';
+  const last = rows[rows.length - 1], cutoff = new Date(new Date(last.measured_at) - days * 864e5);
+  const base = rows.filter((r) => new Date(r.measured_at) <= cutoff).pop();
+  if (!base) return '';
+  const d = last.kg - base.kg;
+  const cls = d < -0.05 ? 'down' : d > 0.05 ? 'up' : '';
+  return `<div><b class="${cls}">${d > 0 ? '+' : d < 0 ? '−' : ''}${fmtKg(Math.abs(d))}</b> ${label}</div>`;
+}
+async function loadWeight() {
+  const all = (await api('/weights?days=730')).weights;
+  const rows = all.filter((r) => new Date(r.measured_at) >= new Date(Date.now() - wdays * 864e5));
+  const last = all[all.length - 1];
+  $('wnow').innerHTML = last ? `${fmtKg(last.kg)} <small>кг</small>` : '—';
+  $('wwhen').textContent = last ? new Date(last.measured_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }) : 'пока нет записей';
+  $('wdiffs').innerHTML = diffHtml(all, 7, 'за неделю') + diffHtml(all, 30, 'за месяц');
+  drawWeight(rows);
+  $('wlist').innerHTML = all.length ? all.slice(-15).reverse().map((r) => `
+    <div class="wrow" data-id="${r.id}"><div>${fmtKg(r.kg)} кг</div>
+    <span>${new Date(r.measured_at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></div>`).join('')
+    : '<div class="empty">Записей пока нет</div>';
+}
+function drawWeight(rows) {
+  const svg = $('wchart'), W = 340, H = 170, pad = { l: 30, r: 6, t: 8, b: 18 };
+  if (rows.length < 2) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">Нужно хотя бы два замера</text>`; return; }
+  const t0 = Date.now() - wdays * 864e5, t1 = Date.now();
+  const ks = rows.map((r) => r.kg);
+  let lo = Math.min(...ks), hi = Math.max(...ks);
+  const padKg = Math.max(0.5, (hi - lo) * 0.15); lo -= padKg; hi += padKg;
+  const x = (t) => pad.l + (t - t0) / (t1 - t0) * (W - pad.l - pad.r);
+  const y = (k) => pad.t + (hi - k) / (hi - lo) * (H - pad.t - pad.b);
+  const pts = rows.map((r) => [x(new Date(r.measured_at).getTime()), y(r.kg)]);
+  const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('');
+  const area = line + `L${pts[pts.length - 1][0]},${H - pad.b}L${pts[0][0]},${H - pad.b}Z`;
+  let grid = '';
+  for (let i = 0; i < 4; i++) {
+    const k = lo + (hi - lo) * (i + 0.5) / 4, yy = y(k);
+    grid += `<line class="grid" x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}"/><text x="0" y="${yy + 3}">${k.toFixed(1)}</text>`;
+  }
+  const lastP = pts[pts.length - 1];
+  svg.innerHTML = grid + `<path class="area" d="${area}"/><path class="line" d="${line}"/>` +
+    `<circle cx="${lastP[0]}" cy="${lastP[1]}" r="4" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
+}
+document.querySelectorAll('#wrange button').forEach((b) => b.onclick = () => {
+  wdays = +b.dataset.days;
+  document.querySelectorAll('#wrange button').forEach((x) => x.classList.toggle('on', x === b));
+  loadWeight();
+});
+$('wadd').onclick = async () => {
+  const kg = parseFloat(String($('wkg').value).replace(',', '.'));
+  if (!kg) return;
+  await api('/weights', { method: 'POST', body: JSON.stringify({ kg }) });
+  $('wkg').value = ''; tg.HapticFeedback.notificationOccurred('success'); loadWeight();
+};
+$('wlist').onclick = (e) => {
+  const row = e.target.closest('.wrow'); if (!row) return;
+  tg.showConfirm('Удалить этот замер?', async (ok) => {
+    if (!ok) return;
+    await api('/weights/' + row.dataset.id, { method: 'DELETE' }); loadWeight();
+  });
+};
+
+(async () => {
+  me = await api('/me'); renderSettings(); loadDay();
+  const hash = location.hash.slice(1);
+  if (hash) document.querySelector(`.tabs [data-tab="${hash}"]`)?.click();
+})();
 </script>
 </body>
 </html>

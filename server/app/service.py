@@ -130,3 +130,21 @@ async def save_meal(
         except Exception:
             log.exception("could not show meal %s in Telegram", new_id)
     return new_id
+
+
+def weight_text(user_id: int, kg: float) -> str:
+    rows = db.weights(user_id, db.now() - timedelta(days=8))
+    week_ago = [r for r in rows if r["measured_at"] <= (db.now() - timedelta(days=6)).isoformat()]
+    line = f"⚖️ <b>{kg:.1f} кг</b>"
+    if week_ago:
+        diff = kg - week_ago[-1]["kg"]
+        line += f" ({'+' if diff >= 0 else '−'}{abs(diff):.1f} за неделю)"
+    return line
+
+
+def weight_kb(wid: int) -> InlineKeyboardMarkup:
+    row = [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"delw:{wid}")]
+    if config.PUBLIC_URL:
+        row.append(InlineKeyboardButton(
+            text="📈 График", web_app=WebAppInfo(url=f"{config.PUBLIC_URL}/app/#weight")))
+    return InlineKeyboardMarkup(inline_keyboard=[row])
