@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+<meta name="robots" content="noindex, nofollow">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Дневник</title>
@@ -315,6 +316,10 @@
 
 <script>
 const tg = window.Telegram.WebApp;
+if (!tg.initData) {
+  document.body.innerHTML = '<p style="font:16px system-ui;text-align:center;margin-top:40vh">Открой дневник из бота в Telegram.</p>';
+  throw new Error('no initData');
+}
 tg.ready(); tg.expand();
 const $ = (id) => document.getElementById(id);
 const r0 = (v) => Math.round(v);
