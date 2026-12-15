@@ -9,6 +9,7 @@ import tempfile
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -177,7 +178,8 @@ async def start(m: Message) -> None:
         "/fridge — холодильник (можно фото с подписью «холодос»)\n"
         "/mode — кто считает: бот через API или Claude через MCP\n"
         "/mcp — ссылка для подключения к Claude\n"
-        "/phone — настройки для приложения на телефоне"
+        "/phone — настройки для приложения на телефоне\n"
+        "/apk — скачать приложение для телефона"
     )
 
 
@@ -247,8 +249,53 @@ async def phone(m: Message) -> None:
     await m.answer(
         "Настройки для приложения kcal bridge на телефоне:\n\n"
         f"Сервер: <code>{config.PUBLIC_URL or '(PUBLIC_URL не задан)'}</code>\n"
-        f"Токен: <code>{u['sync_token']}</code>"
+        f"Токен: <code>{u['sync_token']}</code>\n\n"
+        "Самого приложения нет? Жми /apk"
     )
+
+
+_APK_CACHE: dict[str, str] = {}  # release tag -> Telegram file_id
+
+
+async def _latest_apk() -> tuple[str, str, str]:
+    """Return (tag, asset name, download url) of the newest APK release."""
+    import aiohttp
+    url = f"https://api.github.com/repos/{config.APK_REPO}/releases/latest"
+    async with aiohttp.ClientSession(headers={"User-Agent": "kcal-bot"}) as s:
+        async with s.get(url, timeout=aiohttp.ClientTimeout(total=15)) as r:
+            r.raise_for_status()
+            rel = await r.json()
+    for a in rel.get("assets", []):
+        if a["name"].endswith(".apk"):
+            return rel["tag_name"], a["name"], a["browser_download_url"]
+    raise LookupError("no apk in latest release")
+
+
+@router.message(Command("apk"))
+async def apk(m: Message) -> None:
+    import aiohttp
+    try:
+        tag, name, url = await _latest_apk()
+    except Exception:
+        log.exception("apk lookup failed")
+        await m.answer("Не смог найти APK в релизах на GitHub, попробуй позже.")
+        return
+    caption = f"kcal bridge, сборка {tag}. После установки открой /phone."
+    if tag in _APK_CACHE:
+        await m.answer_document(_APK_CACHE[tag], caption=caption)
+        return
+    await m.bot.send_chat_action(m.chat.id, "upload_document")
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": "kcal-bot"}) as s:
+            async with s.get(url, timeout=aiohttp.ClientTimeout(total=120)) as r:
+                r.raise_for_status()
+                data = await r.read()
+    except Exception:
+        log.exception("apk download failed")
+        await m.answer(f"Не смог скачать APK, вот прямая ссылка:\n{url}")
+        return
+    sent = await m.answer_document(BufferedInputFile(data, filename=name), caption=caption)
+    _APK_CACHE[tag] = sent.document.file_id
 
 
 # --- repeat -------------------------------------------------------------------
@@ -532,6 +579,7 @@ async def setup_menu(bot: Bot) -> None:
         BotCommand(command="mode", description="Кто считает: API или MCP"),
         BotCommand(command="mcp", description="Ссылка для Claude"),
         BotCommand(command="phone", description="Настройки приложения на телефоне"),
+        BotCommand(command="apk", description="Скачать приложение для телефона"),
     ])
     if config.PUBLIC_URL:
         await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(

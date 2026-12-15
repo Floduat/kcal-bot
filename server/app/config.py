@@ -20,11 +20,9 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("CLAUDE_EFFORT", "medium")
-WHISPER_HAS_API_KEY = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
-# Public https URL of this server, used for the Telegram Web App and MCP links
-PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
-
-MODEL = os.environ.get("WHISPER_MODEL", "small")
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
+# GitHub repo whose latest release carries the Android bridge APK (/apk)
+APK_REPO = os.environ.get("APK_REPO", "Floduat/kcal-bot")
 TZ = ZoneInfo(os.environ.get("TZ", "Europe/Warsaw"))
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 PORT = int(os.environ.get("PORT", "8080"))

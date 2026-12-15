@@ -66,7 +66,7 @@ Data lives in `./data` (SQLite and queued media).
 
 ### 2. Phone
 
-1. Install the APK from [Releases](../../releases) (it's built by GitHub Actions from `android/`).
+1. Install the APK: send `/apk` to the bot, or grab it from [Releases](../../releases) (it's built by GitHub Actions from `android/`).
 2. In the bot, send `/phone` to get the server address and your personal token, and paste them into the app.
 3. Tap "Дать доступ к Health Connect" and allow nutrition, weight, and (optionally) steps and calories burned.
 4. In Samsung Health: Settings → Health Connect, and allow Samsung Health to read nutrition and weight.
