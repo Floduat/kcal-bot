@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS fridge (
     updated_at  TEXT NOT NULL
 );
 -- One row per sent notification so the scheduler doesn't repeat itself
+-- Users let in from the bot with /allow (on top of ALLOWED_USERS from env)
+CREATE TABLE IF NOT EXISTS allowed (
+    user_id     INTEGER PRIMARY KEY,
+    added_at    TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notified (
     user_id     INTEGER NOT NULL,
     kind        TEXT NOT NULL,
@@ -334,6 +339,28 @@ def weight_changes_since(user_id: int, seq: int, limit: int = 500) -> list[sqlit
         "SELECT * FROM weights WHERE user_id=? AND seq > ? ORDER BY seq LIMIT ?",
         (user_id, seq, limit),
     ).fetchall()
+
+
+def is_allowed(user_id: int) -> bool:
+    from . import config
+    if user_id in config.ALLOWED_USERS:
+        return True
+    return conn().execute("SELECT 1 FROM allowed WHERE user_id=?", (user_id,)).fetchone() is not None
+
+
+def allow(user_id: int) -> None:
+    with _lock, conn() as c:
+        c.execute("INSERT OR IGNORE INTO allowed(user_id, added_at) VALUES(?,?)",
+                  (user_id, now().isoformat()))
+
+
+def deny(user_id: int) -> bool:
+    with _lock, conn() as c:
+        return c.execute("DELETE FROM allowed WHERE user_id=?", (user_id,)).rowcount > 0
+
+
+def allowed_extra() -> list[int]:
+    return [r["user_id"] for r in conn().execute("SELECT user_id FROM allowed ORDER BY added_at")]
 
 
 def all_users() -> list[sqlite3.Row]:

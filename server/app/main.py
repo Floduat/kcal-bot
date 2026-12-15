@@ -51,7 +51,7 @@ app.include_router(webapp.router)
 def sync_user(authorization: str = Header(default="")) -> int:
     token = authorization.removeprefix("Bearer ").strip()
     u = db.user_by_token(token, "sync") if token else None
-    if u is None:
+    if u is None or not db.is_allowed(u["user_id"]):
         raise HTTPException(401, "bad token")
     return u["user_id"]
 
@@ -164,7 +164,8 @@ async def mcp_guard(scope, receive, send):
     """Reject unknown connector tokens before they reach the MCP server."""
     if scope["type"] == "http":
         token = scope.get("path_params", {}).get("token", "")
-        if not token or db.user_by_token(token, "mcp") is None:
+        u = db.user_by_token(token, "mcp") if token else None
+        if u is None or not db.is_allowed(u["user_id"]):
             await JSONResponse({"error": "unknown token"}, status_code=401)(scope, receive, send)
             return
     await mcp_app(scope, receive, send)

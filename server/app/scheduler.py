@@ -32,7 +32,7 @@ async def tick() -> None:
     day = now.date().isoformat()
     for u in db.all_users():
         uid = u["user_id"]
-        if uid not in config.ALLOWED_USERS:
+        if not db.is_allowed(uid):
             continue
         try:
             if u["evening_time"] and _due(now, u["evening_time"]) \

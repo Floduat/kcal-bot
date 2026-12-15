@@ -54,7 +54,7 @@ Point your public address at `127.0.0.1:8080`. The speech model (~35 MB) is down
 | Variable | |
 |---|---|
 | `BOT_TOKEN` | From [@BotFather](https://t.me/BotFather). |
-| `ALLOWED_USERS` | Telegram user ids that may use the bot, comma separated. |
+| `ALLOWED_USERS` | Owner Telegram ids, comma separated. Owners can let more people in from the bot: `/allow <id>`, `/deny <id>`, `/users`. When a stranger writes, owners get a "let in" button. |
 | `PUBLIC_URL` | `https://…` address of the server. Needed for the Web App, MCP links and the phone app. |
 | `ANTHROPIC_API_KEY` | Optional. Without it, only MCP mode is available. |
 | `CLAUDE_MODEL` | Default `claude-opus-5-5`. |

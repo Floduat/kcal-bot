@@ -23,8 +23,8 @@ from .service import fmt
 
 log = logging.getLogger("bot")
 router = Router()
-router.message.filter(F.from_user.id.in_(config.ALLOWED_USERS))
-router.callback_query.filter(F.from_user.id.in_(config.ALLOWED_USERS))
+router.message.filter(F.from_user.id.func(db.is_allowed))
+router.callback_query.filter(F.from_user.id.func(db.is_allowed))
 
 # Albums arrive as separate messages sharing media_group_id: collect them briefly.
 _albums: dict[str, list[Message]] = {}
@@ -558,6 +558,86 @@ async def delete(cb: CallbackQuery) -> None:
     await cb.answer("Удалил")
 
 
+def _is_owner(uid: int) -> bool:
+    return uid in config.ALLOWED_USERS
+
+
+def _who(u) -> str:
+    name = html.escape(" ".join(x for x in (u.first_name, u.last_name) if x) or "без имени")
+    return name + (f" (@{html.escape(u.username)})" if u.username else "")
+
+
+@router.message(Command("allow"))
+async def allow_cmd(m: Message) -> None:
+    if not _is_owner(m.from_user.id):
+        return
+    parts = (m.text or "").split()
+    if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
+        await m.answer("Так: <code>/allow 123456789</code>")
+        return
+    uid = int(parts[1])
+    db.allow(uid)
+    await m.answer(f"✅ <code>{uid}</code> теперь может пользоваться ботом.")
+    try:
+        await m.bot.send_message(uid, "Тебе открыли доступ к боту 🎉 Жми /start")
+    except Exception:
+        pass
+
+
+@router.message(Command("deny"))
+async def deny_cmd(m: Message) -> None:
+    if not _is_owner(m.from_user.id):
+        return
+    parts = (m.text or "").split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        await m.answer("Так: <code>/deny 123456789</code>")
+        return
+    uid = int(parts[1])
+    if _is_owner(uid):
+        await m.answer("Это владелец из .env, его так не убрать.")
+    elif db.deny(uid):
+        await m.answer(f"🚫 <code>{uid}</code> больше не пускаю.")
+    else:
+        await m.answer("Его и так не было в списке.")
+
+
+@router.message(Command("users"))
+async def users_cmd(m: Message) -> None:
+    if not _is_owner(m.from_user.id):
+        return
+    extra = db.allowed_extra()
+    lines = ["👥 <b>Доступ к боту</b>", ""]
+    lines += [f"👑 <code>{u}</code>" for u in sorted(config.ALLOWED_USERS)]
+    lines += [f"• <code>{u}</code>  /deny_{u}" for u in extra]
+    if not extra:
+        lines.append("\nБольше никого. Добавить: <code>/allow id</code>")
+    await m.answer("\n".join(lines))
+
+
+@router.message(F.text.regexp(r"^/deny_(\d+)"))
+async def deny_link(m: Message) -> None:
+    if not _is_owner(m.from_user.id):
+        return
+    uid = int(m.text.split("_", 1)[1].split("@")[0])
+    db.deny(uid)
+    await m.answer(f"🚫 <code>{uid}</code> больше не пускаю.")
+
+
+@router.callback_query(F.data.startswith("allow:"))
+async def allow_button(cb: CallbackQuery) -> None:
+    if not _is_owner(cb.from_user.id):
+        await cb.answer()
+        return
+    uid = int(cb.data.split(":", 1)[1])
+    db.allow(uid)
+    await cb.answer("Пустил")
+    try:
+        await cb.message.edit_text(cb.message.html_text + "\n\n✅ Доступ открыт")
+        await cb.bot.send_message(uid, "Тебе открыли доступ к боту 🎉 Жми /start")
+    except Exception:
+        pass
+
+
 @router.message(F.text.startswith("/"))
 async def unknown_command(m: Message) -> None:
     """Anything that looks like a command is never logged as food."""
@@ -584,11 +664,27 @@ async def anything(m: Message, bot: Bot) -> None:
 stranger = Router()
 
 
+_knocked: set[int] = set()
+
+
 @stranger.message()
 async def unknown_user(m: Message) -> None:
-    log.info("message from user %s not in ALLOWED_USERS", m.from_user.id)
-    await m.answer(f"Этот бот приватный. Твой Telegram id: <code>{m.from_user.id}</code>\n"
-                   "Владелец может добавить его в ALLOWED_USERS.")
+    uid = m.from_user.id
+    log.info("message from user %s who is not allowed", uid)
+    await m.answer(f"Этот бот приватный. Твой Telegram id: <code>{uid}</code>\n"
+                   "Я спросил владельца, пустить ли тебя.")
+    if uid in _knocked:
+        return
+    _knocked.add(uid)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Пустить", callback_data=f"allow:{uid}")]])
+    for owner in config.ALLOWED_USERS:
+        try:
+            await m.bot.send_message(
+                owner, f"🚪 Просится в бота: {_who(m.from_user)}, id <code>{uid}</code>",
+                reply_markup=kb)
+        except Exception:
+            log.exception("could not notify owner %s", owner)
 
 
 def build() -> tuple[Bot, Dispatcher]:

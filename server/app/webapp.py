@@ -28,7 +28,7 @@ def tg_user(x_init_data: str = Header(default="")) -> int:
     if time.time() - int(pairs.get("auth_date", "0")) > MAX_AGE:
         raise HTTPException(401, "initData expired")
     uid = int(json.loads(pairs.get("user", "{}")).get("id", 0))
-    if uid not in config.ALLOWED_USERS:
+    if not db.is_allowed(uid):
         raise HTTPException(403, "not allowed")
     db.user(uid)
     return uid
