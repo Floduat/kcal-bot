@@ -9,6 +9,7 @@ import os
 from datetime import datetime, timedelta
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
@@ -26,7 +27,9 @@ INSTRUCTIONS = """Дневник питания из Telegram-бота. Поль
 4. save_meal(entry_id=..., ...) — бот покажет результат пользователю, а запись уйдёт в Health Connect.
 Если в записи нет еды, вызови dismiss_pending.
 
-Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.\nВес: log_weight и get_weights. Дневник: get_diary.\n«Что съесть?»: get_today (там остаток КБЖУ и холодильник), предложи 2-3 варианта с граммами; съеденное сохраняй через save_meal. Если еда приготовлена из холодильника, обнови его через set_fridge(replace=true).
+Если пользователь прямо в чате пишет, что съел, тоже вызывай save_meal, без entry_id.\nВес: log_weight и get_weights. Дневник: get_diary.\n«Что съесть?»: get_today (там остаток КБЖУ и холодильник), предложи 2-3 варианта с граммами; съеденное сохраняй через save_meal. Если еда приготовлена из холодильника, обнови его через update_fridge(use=[...]).
+Правка записи: update_meal (пересчитай items целиком, если меняется состав). Цели КБЖУ: set_goals.
+Холодильник: update_fridge — add (докупил), use (потратил), remove (выкинул/кончилось), set (точное количество). set_fridge(replace=true) только если пользователь прислал полный новый список.
 Названия по-русски, коротко."""
 
 
@@ -35,7 +38,7 @@ def _user(ctx: Context):
     token = req.path_params.get("token") if req is not None else None
     u = db.user_by_token(token) if token else None
     if u is None:
-        raise ValueError("unknown MCP link")
+        raise ToolError("unknown MCP link")
     return u
 
 
@@ -65,7 +68,7 @@ def build() -> MCPServer:
         u = _user(ctx)
         p = db.get_pending(entry_id)
         if not p or p["user_id"] != u["user_id"]:
-            raise ValueError("нет такой записи")
+            raise ToolError("нет такой записи")
         info = {
             "entry_id": p["id"],
             "received_at": p["received_at"],
@@ -107,7 +110,7 @@ def build() -> MCPServer:
         if entry_id is not None:
             p = db.get_pending(entry_id)
             if not p or p["user_id"] != u["user_id"]:
-                raise ValueError("нет такой записи")
+                raise ToolError("нет такой записи")
             chat_id, status_msg, meal_id = p["chat_id"], p["bot_msg_id"], p["meal_id"]
             source = "mcp: " + (p["text"] or f"{p['n_images']} фото")
             if not meal_id and p["received_at"]:
@@ -128,7 +131,7 @@ def build() -> MCPServer:
         u = _user(ctx)
         p = db.get_pending(entry_id)
         if not p or p["user_id"] != u["user_id"]:
-            raise ValueError("нет такой записи")
+            raise ToolError("нет такой записи")
         if service.BOT and p["bot_msg_id"]:
             try:
                 await service.BOT.edit_message_text(
@@ -171,7 +174,7 @@ def build() -> MCPServer:
         u = _user(ctx)
         r = db.get_meal(meal_id)
         if not r or r["user_id"] != u["user_id"]:
-            raise ValueError("нет такой записи")
+            raise ToolError("нет такой записи")
         db.delete_meal(meal_id)
         return "ok"
 
@@ -198,11 +201,116 @@ def build() -> MCPServer:
         return service.fridge_add(uid, data)
 
     @mcp.tool()
+    def update_fridge(
+        ctx: Context,
+        add: list[analyzer.FridgeItem] = Field(default_factory=list, description="Докупил: прибавить к тому, что есть"),
+        use: list[analyzer.FridgeItem] = Field(default_factory=list, description="Потратил: вычесть количество"),
+        remove: list[str] = Field(default_factory=list, description="Названия продуктов, которых больше нет"),
+        set: list[analyzer.FridgeItem] = Field(default_factory=list, description="Точное количество: перезаписать или добавить"),
+    ) -> dict:
+        """Точечно поправить холодильник, не трогая остальное. Возвращает новый список и что изменилось."""
+        uid = _user(ctx)["user_id"]
+        changes: list[str] = []
+        if add:
+            service.fridge_add(uid, [i.model_dump() for i in add])
+            changes += [f"+ {i.name}" for i in add]
+        if use:
+            changes += service.fridge_use(uid, use)
+        if remove or set:
+            cur = db.fridge(uid)
+            gone = {service._norm(n) for n in remove}
+            missing = gone - {service._norm(c["name"]) for c in cur}
+            cur = [c for c in cur if service._norm(c["name"]) not in gone]
+            changes += [f"- {n}" for n in remove if service._norm(n) not in missing]
+            if missing:
+                changes.append("не нашёл: " + ", ".join(sorted(missing)))
+            for it in set:
+                for c in cur:
+                    if service._norm(c["name"]) == service._norm(it.name):
+                        c["qty"], c["unit"] = it.qty, it.unit or c.get("unit", "")
+                        break
+                else:
+                    cur.append(it.model_dump())
+                changes.append(f"= {it.name}")
+            db.set_fridge(uid, cur)
+        return {"fridge": db.fridge(uid), "changes": changes}
+
+    @mcp.tool()
+    async def update_meal(
+        ctx: Context,
+        meal_id: int,
+        items: list[analyzer.Item] | None = Field(None, description="Новый полный состав; тоталы пересчитаются"),
+        title: str | None = None,
+        meal_type: str | None = Field(None, description="breakfast | lunch | dinner | snack | unknown"),
+        eaten_at: str | None = Field(None, description="Когда ели: ISO-время или HH:MM (тот же день)"),
+    ) -> dict:
+        """Поправить уже сохранённый приём пищи: состав, название, тип или время.
+        Карточка в Telegram и запись в Health Connect обновятся."""
+        u = _user(ctx)
+        r = db.get_meal(meal_id)
+        if not r or r["user_id"] != u["user_id"] or r["deleted"]:
+            raise ToolError("нет такой записи")
+        if meal_type is not None and meal_type not in service.MEAL_NAMES:
+            raise ToolError("meal_type: breakfast | lunch | dinner | snack | unknown")
+        if items is not None or title or meal_type:
+            meal = service.meal_from_row(r)
+            if items is not None:
+                if not items:
+                    raise ToolError("пустой состав; чтобы удалить, есть delete_meal")
+                meal = analyzer.Meal.from_estimate(analyzer.Estimate(
+                    is_food=True, title=meal.title, meal_type=meal.meal_type, items=items,
+                    eaten_minutes_ago=0, comment=""))
+            meal.title = title or meal.title
+            meal.meal_type = meal_type or meal.meal_type
+            await service.save_meal(u["user_id"], r["chat_id"], meal, "mcp: update_meal", meal_id=meal_id)
+        if eaten_at:
+            old = datetime.fromisoformat(r["eaten_at"])
+            if len(eaten_at) <= 5 and ":" in eaten_at:
+                h, m = (int(x) for x in eaten_at.split(":"))
+                new = old.replace(hour=h, minute=m, second=0, microsecond=0)
+            else:
+                new = datetime.fromisoformat(eaten_at)
+                if new.tzinfo is None:
+                    new = new.replace(tzinfo=old.tzinfo)
+            db.edit_meal_fields(meal_id, eaten_at=new.isoformat())
+        r = db.get_meal(meal_id)
+        return {"meal_id": meal_id, "title": r["title"], "meal_type": r["meal_type"],
+                "eaten_at": r["eaten_at"], "kcal": r["kcal"], "protein": r["protein"],
+                "fat": r["fat"], "carbs": r["carbs"], "day_total": service.day_total(u["user_id"])}
+
+    @mcp.tool()
+    def set_goals(
+        ctx: Context,
+        kcal: int | None = Field(None, description="Ккал в день; 0 убирает цель"),
+        protein: int | None = Field(None, description="Белки, г"),
+        fat: int | None = Field(None, description="Жиры, г"),
+        carbs: int | None = Field(None, description="Углеводы, г"),
+        adaptive: bool | None = Field(None, description="Прибавлять к цели активные ккал с телефона"),
+    ) -> dict:
+        """Поставить цели по КБЖУ. Не переданные поля не меняются.
+        Если задан только калораж, можно разложить его на БЖУ сам и передать всё сразу."""
+        u = _user(ctx)
+        fields = {}
+        for k, v in (("goal_kcal", kcal), ("goal_protein", protein), ("goal_fat", fat), ("goal_carbs", carbs)):
+            if v is not None:
+                if not 0 <= v <= (20000 if k == "goal_kcal" else 2000):
+                    raise ToolError(f"{k}: странное значение")
+                fields[k] = int(v)
+        if adaptive is not None:
+            fields["adaptive_goal"] = int(adaptive)
+        if fields:
+            db.set_user(u["user_id"], **fields)
+        u = db.user(u["user_id"])
+        return {"kcal": u["goal_kcal"], "protein": u["goal_protein"], "fat": u["goal_fat"],
+                "carbs": u["goal_carbs"], "adaptive": bool(u["adaptive_goal"]),
+                "effective_today": service.effective_goal(u["user_id"])}
+
+    @mcp.tool()
     def log_weight(ctx: Context, kg: float, days_ago: int = 0) -> dict:
         """Записать вес в кг (уйдёт и в Health Connect)."""
         u = _user(ctx)
         if not 25 <= kg <= 350:
-            raise ValueError("странный вес")
+            raise ToolError("странный вес")
         wid = db.add_weight(u["user_id"], round(kg, 2), db.now() - timedelta(days=max(0, days_ago)))
         return {"weight_id": wid}
 

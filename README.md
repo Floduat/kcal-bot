@@ -35,7 +35,7 @@ Health Connect is an on-device Android API, so a server cannot write to it direc
 - Evening and weekly summaries, a reminder to log food and a reminder to weigh in, each at a time you pick in the Web App.
 - Weight tracking: send the bot a number (`82.4`) and it records your weight, shows the weekly change, plots it in the Web App and writes it to Health Connect.
 - A Telegram Web App (the "Дневник" menu button) with a daily view, a 14-day history, a daily goal and meal editing.
-- An MCP server per user with these tools: `list_pending`, `get_pending`, `save_meal`, `dismiss_pending`, `get_diary`, `delete_meal`, `get_today`, `get_fridge`, `set_fridge`, `log_weight` and `get_weights`. In API mode too, you can ask Claude about your diary ("how much protein did I eat this week?").
+- An MCP server per user with these tools: `list_pending`, `get_pending`, `save_meal`, `update_meal`, `dismiss_pending`, `get_diary`, `delete_meal`, `get_today`, `set_goals`, `get_fridge`, `update_fridge` (add / use / remove / set), `set_fridge` (replace the whole list), `log_weight` and `get_weights`. In API mode too, you can ask Claude about your diary ("how much protein did I eat this week?").
 
 ## Setup
 
