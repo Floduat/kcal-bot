@@ -254,7 +254,16 @@ async def phone(m: Message) -> None:
     )
 
 
-_APK_CACHE: dict[str, str] = {}  # release tag -> Telegram file_id
+_APK_CACHE_FILE = os.path.join(config.DATA_DIR, "apk_cache.json")
+
+
+def _apk_cache() -> dict:
+    """Release tag -> Telegram file_id, kept in DATA_DIR so restarts don't re-upload."""
+    try:
+        with open(_APK_CACHE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
 
 
 async def _latest_apk() -> tuple[str, str, str]:
@@ -281,9 +290,13 @@ async def apk(m: Message) -> None:
         await m.answer("Не смог найти APK в релизах на GitHub, попробуй позже.")
         return
     caption = f"kcal bridge, сборка {tag}. После установки открой /phone."
-    if tag in _APK_CACHE:
-        await m.answer_document(_APK_CACHE[tag], caption=caption)
-        return
+    cache = _apk_cache()
+    if tag in cache:
+        try:
+            await m.answer_document(cache[tag], caption=caption)
+            return
+        except Exception:
+            log.warning("cached apk file_id failed, re-uploading")
     await m.bot.send_chat_action(m.chat.id, "upload_document")
     try:
         async with aiohttp.ClientSession(headers={"User-Agent": "kcal-bot"}) as s:
@@ -295,7 +308,8 @@ async def apk(m: Message) -> None:
         await m.answer(f"Не смог скачать APK, вот прямая ссылка:\n{url}")
         return
     sent = await m.answer_document(BufferedInputFile(data, filename=name), caption=caption)
-    _APK_CACHE[tag] = sent.document.file_id
+    with open(_APK_CACHE_FILE, "w") as f:
+        json.dump({tag: sent.document.file_id}, f)  # only the newest build
 
 
 # --- repeat -------------------------------------------------------------------
